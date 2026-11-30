@@ -185,12 +185,12 @@ const backgroundColumns = computed(() => columns.value
                         <template v-else-if="column.label === '更新日時'">{{ formatFileTimestamp(file.modifiedAt) }}</template>
                         <template v-else-if="column.label === '説明'">{{ file.description }}</template>
                         <template v-else-if="column.label === '個別情報'">
-                            <button v-if="file.filename === 'FILE-BQ.001'" type="button"
-                                class="receipt-button" :disabled="disabled" @click.stop="emit('openReceipt')">レシート</button>
-                            <span v-else-if="file.filename === 'FILE-BM.002'" class="individual-info-with-details">
-                                <span class="individual-info-text">{{ file.individualInfo }}</span>
+                            <span v-if="file.filename === 'FILE-BQ.001' || file.filename === 'FILE-BM.002'" class="individual-info-with-details">
+                                <span v-if="file.filename === 'FILE-BM.002'" class="individual-info-text">{{ file.individualInfo }}</span>
                                 <button type="button" class="details-button" :disabled="disabled"
-                                    title="詳細を表示" aria-label="詳細を表示">
+                                    :title="file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示'"
+                                    :aria-label="file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示'"
+                                    @click.stop="file.filename === 'FILE-BQ.001' && emit('openReceipt')">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <path d="M3 5h15M3 10h8M3 15h5" />
@@ -252,7 +252,7 @@ const backgroundColumns = computed(() => columns.value
 .im-preview canvas { display: block; max-width: 100%; height: auto; }
 
 .filename-cell { user-select: none; }
-.individual-info-with-details { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.individual-info-with-details { display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; }
 .individual-info-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .details-button {
     display: inline-flex;
@@ -272,8 +272,7 @@ const backgroundColumns = computed(() => columns.value
 .details-button:hover:not(:disabled) { background: #dbeafe; }
 .details-button:focus-visible { outline: 1px solid #60a5fa; outline-offset: -1px; }
 .details-button:disabled { opacity: .45; cursor: default; }
-.daily-report-button,
-.receipt-button {
+.daily-report-button {
     height: 16px;
     padding: 0 6px;
     border: 1px solid #b8cce5;
@@ -285,10 +284,8 @@ const backgroundColumns = computed(() => columns.value
     vertical-align: middle;
     cursor: pointer;
 }
-.daily-report-button:hover:not(:disabled),
-.receipt-button:hover:not(:disabled) { background: #dbeafe; }
-.daily-report-button:disabled,
-.receipt-button:disabled { opacity: .45; cursor: default; }
+.daily-report-button:hover:not(:disabled) { background: #dbeafe; }
+.daily-report-button:disabled { opacity: .45; cursor: default; }
 tbody td.selected-cell {
     background: #dbeafe;
     box-shadow: inset 0 0 0 1px #60a5fa;
