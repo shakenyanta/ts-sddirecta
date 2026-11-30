@@ -33,18 +33,19 @@ test('navigator definitions decode enum, BCD, bit fields and skip missing data',
   assert.equal(diff.bmFieldDiffers([0xa8], [0xa4], 2, 3), true);
 });
 
-async function view(t) {
+async function view(t, initialValues = {}) {
   let mount;
   let failSave = false;
   const calls = [];
   const bytes = Array(0x200).fill(0);
   bytes[0] = 3;
   bytes[1] = 6;
+  for (const [address, value] of Object.entries(initialValues)) bytes[Number(address)] = value;
   const scope = vue.effectScope();
   t.after(() => scope.stop());
   const source = readFileSync('src/pages/BmParameterView.vue', 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
   const ui = scope.run(() => compile(source + `
-    return { rows, displayRows, filters, differs, onEditFileBmRow, bmDraft, bmEditError, bmEdit, saveBmEdit, loadError };
+    return { rows, displayRows, filters, search, differs, onEditFileBmRow, bmDraft, bmEditError, bmEdit, bmEditOptions, saveBmEdit, loadError };
   `, name => {
     if (name === 'vue') return { ...vue, onMounted: callback => { mount = callback; } };
     if (name.endsWith('/bmParameter')) return parameters;
@@ -59,7 +60,11 @@ async function view(t) {
       if (failSave) throw new Error('write failed');
       assert.equal(command, 'edit_bm_parameter');
       assert.equal(args.path, 'cache/FILE-BM.002');
-      bytes.splice(args.address, args.replacement.length, ...args.replacement);
+      assert.deepEqual(bytes.slice(args.address, args.address + args.expected.length), args.expected);
+      const replacement = args.mask == null ? args.replacement : [
+        (bytes[args.address] & ~args.mask) | (args.replacement[0] & args.mask),
+      ];
+      bytes.splice(args.address, replacement.length, ...replacement);
       return [...bytes];
     } };
   }, { directory: 'fixture' }));
@@ -89,6 +94,51 @@ test('work edit updates differences, filters, and leaves comparison snapshot unc
   assert.equal(calls.filter(([command]) => command === 'edit_bm_parameter').length, 1);
 });
 
+test('search normalizes text, matches addresses and meanings, and combines with checkbox filters', async t => {
+  const { ui } = await view(t, { [0x4c]: 0xff });
+  ui.search.value = '  ｗｉｆｉ  ';
+  assert.ok(ui.displayRows.value.length > 0);
+  assert.ok(ui.displayRows.value.every(row => row.label.includes('WiFi')));
+  ui.search.value = 'ﾎﾟｰﾄ';
+  assert.ok(ui.displayRows.value.some(row => row.address === 0xd6));
+  ui.search.value = '０１６ｂ';
+  assert.deepEqual(ui.displayRows.value.map(row => row.address), [0x16b]);
+  ui.search.value = '東京無線';
+  assert.deepEqual(ui.displayRows.value.map(row => row.address), [0x4c]);
+  ui.search.value = '有';
+  assert.ok(ui.displayRows.value.some(row => row.address === 0));
+  ui.filters.value = ['WiFi'];
+  ui.search.value = 'ポート';
+  assert.equal(ui.displayRows.value.length, 3);
+  ui.search.value = '存在しない項目';
+  assert.equal(ui.displayRows.value.length, 0);
+  ui.search.value = '';
+  assert.ok(ui.displayRows.value.length > 3);
+  assert.ok(ui.displayRows.value.every(row => row.label.includes('WiFi')));
+  ui.filters.value = [];
+  ui.search.value = '　 ';
+  assert.equal(ui.displayRows.value.length, ui.rows.value.length);
+});
+
+test('search finds both comparison and work values and cancels unsaved edits without saving', async t => {
+  const { ui, calls } = await view(t, { [0x4c]: 0xff });
+  await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0x4c));
+  ui.bmDraft.value = '0';
+  await ui.saveBmEdit();
+  for (const query of ['東京無線', '取り消さない']) {
+    ui.search.value = query;
+    assert.ok(ui.displayRows.value.some(row => row.address === 0x4c));
+  }
+  await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0x4c));
+  ui.bmDraft.value = '255';
+  const before = calls.length;
+  ui.search.value = 'ポート';
+  await vue.nextTick();
+  assert.equal(ui.bmEdit.value, null);
+  assert.equal(calls.length, before);
+  assert.equal(ui.rows.value.find(row => row.address === 0x4c).valueText, '00');
+});
+
 test('invalid BCD and write errors retain editor and work values', async t => {
   const { ui, calls, fail } = await view(t);
   await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0x11));
@@ -102,4 +152,232 @@ test('invalid BCD and write errors retain editor and work values', async t => {
   assert.equal(ui.bmEditError.value, 'write failed');
   assert.ok(ui.bmEdit.value);
   assert.equal(ui.rows.value.filter(ui.differs).length, 0);
+});
+
+test('added definitions preserve nonzero meanings, numeric sentinels and file boundaries', () => {
+  const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
+  const bytes = Array(0x200).fill(0xff);
+  bytes[0x161] = 1;
+  bytes[0xa0] = 0x24;
+  bytes[0x175] = 0x01;
+  bytes[0x176] = 0x23;
+  bytes[0x177] = 0x45;
+  const rows = parameters.createFileBmParameterRows(bytes, defs);
+  assert.equal(rows.find(row => row.address === 0x161).meaning, '有効');
+  assert.equal(rows.find(row => row.address === 0x161).isUndefined, false);
+  assert.equal(rows.find(row => row.addressLabel === '00A0<7-4>').meaning, '緑');
+  assert.equal(rows.find(row => row.addressLabel === '00A0<3-0>').meaning, '青');
+  assert.equal(rows.find(row => row.address === 0x169).meaning, '自動再送しない');
+  assert.equal(rows.find(row => row.address === 0x175).valueText, '012345');
+  assert.equal(rows.find(row => row.address === 0x183).meaning, '無制限');
+  assert.match(rows.find(row => row.address === 0x183).label, /自動/);
+  assert.equal(parameters.createFileBmParameterRows(bytes.slice(0, 0x177), defs).some(row => row.address === 0x175), false);
+  for (const address of [0x1f, 0x39, 0x3a, 0x5a, 0x5d, 0x65, 0xad, 0xb1, 0xbc, 0x164, 0x173, 0x174]) {
+    assert.equal(defs[address], undefined, `unresolved address ${address.toString(16)}`);
+  }
+});
+
+test('BCD fields with special meanings remain numeric editors and save both values', async t => {
+  const { ui } = await view(t);
+  for (const address of [...Array.from({ length: 20 }, (_, i) => 0x81 + i), 0x183, 0x184, 0x185, 0x186]) {
+    for (const draft of ['25', 'FF', '00']) {
+      await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === address));
+      assert.deepEqual(ui.bmEditOptions.value, []);
+      ui.bmDraft.value = draft;
+      await ui.saveBmEdit();
+      assert.equal(ui.bmEditError.value, '');
+      assert.equal(ui.bmEdit.value, null);
+      const row = ui.rows.value.find(row => row.address === address);
+      assert.equal(row.valueText, draft);
+      if (draft === 'FF') assert.equal(row.meaning, address < 0x183 ? '再生しない' : '無制限');
+    }
+  }
+});
+
+test('an enabled noncanonical value stays selectable and round trips without changing its byte', async t => {
+  const { ui, calls } = await view(t, { [0x161]: 1 });
+  await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0x161));
+  assert.ok(ui.bmEditOptions.value.some(([value, meaning]) => value === '1' && meaning === '有効'));
+  assert.equal(ui.bmDraft.value, '1');
+  await ui.saveBmEdit();
+  assert.equal(ui.bmEditError.value, '');
+  assert.equal(ui.bmEdit.value, null);
+  assert.equal(calls.at(-1)[1].replacement[0], 1);
+  assert.equal(ui.rows.value.filter(ui.differs).length, 0);
+});
+
+test('new bit editors preserve neighboring settings and new numeric editors validate bounds', async t => {
+  const { ui, calls } = await view(t);
+  async function edit(label, value) {
+    await ui.onEditFileBmRow(ui.rows.value.find(row => row.addressLabel === label));
+    ui.bmDraft.value = value;
+    await ui.saveBmEdit();
+  }
+  await edit('00A0<7-4>', '2');
+  await edit('00A0<3-0>', '4');
+  assert.equal(ui.rows.value.find(row => row.addressLabel === '00A0<7-4>').meaning, '緑');
+  assert.equal(ui.rows.value.find(row => row.addressLabel === '00A0<3-0>').meaning, '青');
+  await edit('00CE<7>', '1');
+  await edit('00CE<2>', '1');
+  await edit('00CE<3>', '1');
+  assert.equal(ui.rows.value.find(row => row.addressLabel === '00CE').valueText, '8C');
+  const before = calls.length;
+  await edit('009F', '00');
+  assert.match(ui.bmEditError.value, /範囲/);
+  assert.equal(calls.length, before);
+  ui.bmDraft.value = '99';
+  await ui.saveBmEdit();
+  assert.equal(ui.bmEdit.value, null);
+  for (const value of ['0', '20001']) {
+    await edit('0175-0177', value);
+    assert.match(ui.bmEditError.value, /範囲/);
+    // Close the failed editor before trying another value.
+    await ui.onEditFileBmRow(ui.bmEdit.value.row);
+  }
+  await edit('0175-0177', '20000');
+  assert.equal(ui.rows.value.find(row => row.address === 0x175).valueText, '020000');
+  await edit('0169', 'FE');
+  assert.equal(ui.rows.value.find(row => row.address === 0x169).meaning, '254');
+  await edit('0169', 'FF');
+  assert.equal(ui.rows.value.find(row => row.address === 0x169).meaning, '自動再送しない');
+});
+
+test('definitions have unique fields and no overlapping byte or bit ownership', () => {
+  const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
+  const ownership = new Map();
+  for (const [start, entries] of Object.entries(defs)) {
+    const fields = new Set();
+    for (const entry of entries) {
+      const key = `${entry.addressEnd}:${entry.bitHigh}:${entry.bitLow}`;
+      assert.ok(!fields.has(key), `duplicate field at ${start}`);
+      fields.add(key);
+      // MOV deliberately provides a whole-byte editor alongside its bit editors.
+      if (Number(start) === 0xce && entry.bitLow === undefined) continue;
+      for (let address = Number(start); address <= entry.addressEnd; address++) {
+        const mask = entry.bitLow === undefined ? 0xff : ((1 << (entry.bitHigh - entry.bitLow + 1)) - 1) << entry.bitLow;
+        assert.equal((ownership.get(address) ?? 0) & mask, 0, `overlap at ${address.toString(16)}`);
+        ownership.set(address, (ownership.get(address) ?? 0) | mask);
+      }
+    }
+  }
+});
+
+test('struck-out workbook items and value rules stay disabled without removing active fields', () => {
+  const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
+  for (let address = 0x77; address <= 0x7d; address++) assert.equal(defs[address], undefined);
+  for (const address of [0x112, 0x113, 0x114]) assert.equal(defs[address], undefined);
+  const bytes = Array(0x200).fill(0);
+  bytes[0x4a] = 3;
+  bytes[0x3e] = 1;
+  bytes[0x7e] = 1;
+  const rows = parameters.createFileBmParameterRows(bytes, defs);
+  for (const address of [0x4a, 0x3e, 0x7e]) {
+    assert.equal(rows.find(row => row.address === address).isUndefined, true);
+  }
+  assert.ok(rows.some(row => row.addressLabel === '00A0<7-4>'));
+  assert.ok(rows.some(row => row.address === 0x110 && row.editTarget.entry.addressEnd === 0x11f));
+  assert.ok(rows.some(row => row.addressLabel === '00C2<2>'));
+  assert.equal(rows.length, 212);
+});
+
+test('receipt auto print uses only 00AA and paper feed accepts the revised 0–9 range', async t => {
+  const { ui, calls } = await view(t);
+  assert.equal(ui.rows.value.some(row => row.address === 0x9a), false);
+  const receipt = ui.rows.value.find(row => row.address === 0xaa);
+  assert.equal(receipt.meaning, '有');
+  await ui.onEditFileBmRow(receipt);
+  ui.bmDraft.value = '255';
+  await ui.saveBmEdit();
+  assert.equal(ui.rows.value.find(row => row.address === 0xaa).meaning, '無');
+  assert.equal(calls.at(-1)[1].address, 0xaa);
+  await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0xb0));
+  ui.bmDraft.value = '10';
+  const before = calls.length;
+  await ui.saveBmEdit();
+  assert.match(ui.bmEditError.value, /範囲/);
+  assert.equal(calls.length, before);
+  ui.bmDraft.value = '9';
+  await ui.saveBmEdit();
+  assert.equal(ui.bmEdit.value, null);
+  assert.equal(ui.rows.value.find(row => row.address === 0xb0).valueText, '09');
+});
+
+test('mobile discount rates use bounded binary hex and keep disabled sentinels', async t => {
+  const { ui, calls } = await view(t);
+  for (let address = 0x16b; address <= 0x16f; address++) {
+    for (const [draft, meaning] of [['0A', '10'], ['64', '100'], ['FF', '無効'], ['00', '無効']]) {
+      await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === address));
+      assert.deepEqual(ui.bmEditOptions.value, []);
+      ui.bmDraft.value = draft;
+      await ui.saveBmEdit();
+      assert.equal(ui.bmEditError.value, '');
+      assert.equal(ui.bmEdit.value, null);
+      assert.equal(ui.rows.value.find(row => row.address === address).meaning, meaning);
+    }
+  }
+  await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0x16b));
+  const before = calls.length;
+  ui.bmDraft.value = '65';
+  await ui.saveBmEdit();
+  assert.match(ui.bmEditError.value, /範囲/);
+  assert.equal(calls.length, before);
+});
+
+test('receipt counts allow intermediate BCD counts and company size matches the sheet', async t => {
+  const { ui } = await view(t, { [0xc5]: 1 });
+  assert.match(ui.rows.value.find(row => row.address === 0xc5).meaning, /^2\/3 /);
+  for (const draft of ['17', '98', '99', 'FF']) {
+    await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0x17b));
+    assert.deepEqual(ui.bmEditOptions.value, []);
+    ui.bmDraft.value = draft;
+    await ui.saveBmEdit();
+    assert.equal(ui.bmEdit.value, null);
+    const row = ui.rows.value.find(row => row.address === 0x17b);
+    assert.equal(row.valueText, draft);
+    if (draft === 'FF') assert.equal(row.meaning, '従来通り');
+  }
+  await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0x17b));
+  ui.bmDraft.value = '00';
+  await ui.saveBmEdit();
+  assert.match(ui.bmEditError.value, /範囲/);
+});
+
+test('twenty voice intervals end at 0094 and leave the ten reserved bytes untouched', () => {
+  const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
+  const rows = parameters.createFileBmParameterRows(Array(0x200).fill(0), defs);
+  const voices = rows.filter(row => row.address >= 0x81 && row.address <= 0x9e);
+  assert.equal(voices.length, 20);
+  for (let i = 0; i < voices.length; i++) {
+    assert.equal(voices[i].address, 0x81 + i);
+    assert.match(voices[i].label, new RegExp(`^音声番号${i}\\(`));
+    assert.equal(voices[i].valueKind, 'bcd');
+    assert.equal(voices[i].meaning, '繰返し再生なし');
+  }
+  assert.match(voices[1].label, /カードふたが開いています/);
+  assert.match(voices[19].label, /メーターを確認して下さい/);
+  for (let address = 0x95; address <= 0x9e; address++) assert.equal(defs[address], undefined);
+  const truncated = parameters.createFileBmParameterRows(Array(0x94).fill(0), defs);
+  assert.equal(truncated.filter(row => row.address >= 0x81 && row.address <= 0x94).length, 19);
+});
+
+test('ETC cancellation applies only to FF and preserves other current byte values', async t => {
+  const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
+  for (let value = 0; value <= 0xff; value++) {
+    const bytes = Array(0x4d).fill(0);
+    bytes[0x4c] = value;
+    const row = parameters.createFileBmParameterRows(bytes, defs).find(row => row.address === 0x4c);
+    assert.equal(row.meaning, value === 0xff ? 'ETCを取り消す(東京無線の動作)' : 'ETCを取り消さない');
+    assert.equal(row.isUndefined, false);
+  }
+  const { ui, calls } = await view(t, { [0x4c]: 0x10 });
+  for (const draft of ['16', '255', '0']) {
+    await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === 0x4c));
+    assert.ok(ui.bmEditOptions.value.some(([value]) => value === ui.bmDraft.value));
+    ui.bmDraft.value = draft;
+    await ui.saveBmEdit();
+    assert.equal(ui.bmEditError.value, '');
+    assert.equal(ui.bmEdit.value, null);
+    assert.equal(calls.at(-1)[1].address, 0x4c);
+    assert.equal(calls.at(-1)[1].replacement[0], Number(draft));
+  }
 });

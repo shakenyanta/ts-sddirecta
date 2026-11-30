@@ -14,6 +14,7 @@ const workPath = ref('');
 const status = ref('読み込み中…');
 const loadError = ref('');
 const filters = ref<string[]>([]);
+const search = ref('');
 const filterOptions = ['音声', '休憩', '自動', '入庫', '出庫', '入出庫', '転送', '置換', '立替', '貸切', '定額', '売上', '明細', '日報', '日計', '最終ブロック', '集計', '印字', '軌跡', 'メーター', 'アプリ', 'WiFi', 'MOV', 'GTAB'];
 const key = (row: FileBmParameterRow) => `${row.addressLabel}:${row.label}`;
 const sourceRows = computed(() => createFileBmParameterRows(sourceBytes.value, definition.value));
@@ -33,7 +34,19 @@ function sourceText(row: FileBmParameterRow) {
   const source = sourceMap.value.get(key(row));
   return source ? `${source.valueText} [${source.meaning}]` : 'データなし';
 }
-const displayRows = computed(() => rows.value.filter(row => !filters.value.length || filters.value.some(filter => row.label.normalize('NFKC').includes(filter.normalize('NFKC')))));
+function normalizeSearchText(value: string) {
+  return value.normalize('NFKC').toLowerCase();
+}
+const displayRows = computed(() => {
+  const query = normalizeSearchText(search.value.trim());
+  return rows.value.filter(row => {
+    if (filters.value.length && !filters.value.some(filter => normalizeSearchText(row.label).includes(normalizeSearchText(filter)))) return false;
+    if (!query) return true;
+    const source = sourceMap.value.get(key(row));
+    return [row.label, row.addressLabel, row.valueText, row.meaning, source?.valueText ?? '', source?.meaning ?? '']
+      .some(value => normalizeSearchText(value).includes(query));
+  });
+});
 const selected = ref('');
 const { resizedWidths, startResize, resizeColumn, stopResize } = useGridColumnResize();
 const widths = computed(() => resizedWidths.value ?? [326, 48, 184, 184]);
@@ -41,7 +54,15 @@ const bmEdit = ref<{ row: FileBmParameterRow; target: BmEditTarget; path: string
 const bmDraft = ref('')
 const bmEditError = ref('')
 const bmSaving = ref(false)
-const bmEditOptions = computed(() => Object.entries(bmEdit.value?.target.entry.values ?? {}))
+const bmEditOptions = computed(() => {
+  const target = bmEdit.value?.target
+  if (!target || target.entry.valueType !== 'enum') return []
+  const { entry, bytes } = target
+  const options = Object.entries(entry.values)
+  const current = parseInt(bytes.map(byte => byte.toString(16).padStart(2, '0')).join(''), 16)
+  if (!(current in entry.values) && entry.defaultMeaning) options.push([String(current), entry.defaultMeaning])
+  return options
+})
 const bmEditIsBit = computed(() => {
   const entry = bmEdit.value?.target.entry
   return entry?.bitLow !== undefined && entry.bitHigh !== undefined
@@ -49,7 +70,10 @@ const bmEditIsBit = computed(() => {
 const bmEditHint = computed(() => {
   const entry = bmEdit.value?.target.entry
   if (!entry) return ''
-  if (entry.valueType === 'bcd') return `BCD・${entry.bcdStep ?? 1}単位（FF:無効/無制限）`
+  if (entry.valueType === 'bcd') {
+    const specialValues = Object.entries(entry.values).map(([value, meaning]) => `${Number(value).toString(16).toUpperCase()}:${meaning}`)
+    return `BCD・${entry.bcdStep ?? 1}単位（${specialValues.join('、') || 'FF:未初期化'}）`
+  }
   if (entry.sjis || entry.valueType === 'hex') return '16進数で入力'
   return 'Enterで保存・Escで取消'
 })
@@ -70,7 +94,7 @@ async function onEditFileBmRow(row: FileBmParameterRow) {
   const hex = bytes.map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase()
   if (entry.bitLow !== undefined && entry.bitHigh !== undefined) {
     bmDraft.value = String((bytes[0] >> entry.bitLow) & ((1 << (entry.bitHigh - entry.bitLow + 1)) - 1))
-  } else if (Object.keys(entry.values).length) {
+  } else if (entry.valueType === 'enum') {
     bmDraft.value = String(parseInt(hex, 16))
   } else if (entry.valueType === 'ascii' && !entry.sjis) {
     bmDraft.value = String.fromCharCode(...bytes).replace(/\0+$/, '')
@@ -102,15 +126,18 @@ async function saveBmEdit() {
       if (!/^\d+$/.test(draft) || !Number.isInteger(value) || value >= 2 ** width) throw new Error(`0～${2 ** width - 1}を入力してください。`)
       mask = ((1 << width) - 1) << entry.bitLow
       replacement = [value << entry.bitLow]
-    } else if (Object.keys(entry.values).length) {
-      if (!(draft in entry.values)) throw new Error('定義済みの値を選択してください。')
+    } else if (entry.valueType === 'enum') {
+      if (!/^\d+$/.test(draft) || (!(draft in entry.values) && !entry.defaultMeaning)) throw new Error('定義済みの値を選択してください。')
       const hex = BigInt(draft).toString(16).padStart(bytes.length * 2, '0')
       if (hex.length !== bytes.length * 2) throw new Error('値が保存範囲を超えています。')
       replacement = hex.match(/../g)!.map(v => parseInt(v, 16))
     } else if (entry.valueType === 'bcd') {
+      const specialValue = entry.values[parseInt(draft, 16)]
       // FF is the uninitialized sentinel, not a BCD number. Also accept the
       // full-width all-FF value shown when reopening a multi-byte field.
-      if (/^ff$/i.test(draft) || (draft.length === bytes.length * 2 && /^(ff)+$/i.test(draft))) {
+      if (/^[\da-f]+$/i.test(draft) && draft.length === bytes.length * 2 && specialValue) {
+        replacement = draft.match(/../g)!.map(v => parseInt(v, 16))
+      } else if (/^ff$/i.test(draft) || (draft.length === bytes.length * 2 && /^(ff)+$/i.test(draft))) {
         replacement = bytes.map(() => 0xff)
       } else {
         if (!/^\d+$/.test(draft) || draft.length > bytes.length * 2) throw new Error(`数字を${bytes.length * 2}桁以内、または未初期化値 FF を入力してください。`)
@@ -125,6 +152,12 @@ async function saveBmEdit() {
     } else {
       const hex = draft.replace(/\s/g, '')
       if (!/^[\da-f]+$/i.test(hex) || hex.length !== bytes.length * 2) throw new Error(`16進数を${bytes.length * 2}桁で入力してください。`)
+      if (entry.valueType === 'hex' && entry.values[parseInt(hex, 16)] === undefined) {
+        const value = BigInt(`0x${hex}`)
+        if ((entry.hexMin && value < BigInt(`0x${entry.hexMin}`)) || (entry.hexMax && value > BigInt(`0x${entry.hexMax}`))) {
+          throw new Error(`16進数の範囲は${entry.hexMin}～${entry.hexMax}です。`)
+        }
+      }
       replacement = hex.match(/../g)!.map(v => parseInt(v, 16))
     }
     bmSaving.value = true
@@ -139,6 +172,7 @@ async function saveBmEdit() {
 
 
 watch(filters, cancelBmEdit, { deep: true });
+watch(search, cancelBmEdit);
 onMounted(async () => {
   try {
     const data = await invoke<{ source: number[]; work: number[]; source_path: string; work_path: string; definition: string }>('read_bm_parameter', { directory: props.directory });
@@ -157,7 +191,14 @@ async function close() { if (!bmSaving.value) await getCurrentWindow().close(); 
 
 <template>
  <main class="bm-parameter">
-  <header><div class="actions"><button :disabled="bmSaving" aria-label="閉じる" @click="close">×</button></div></header>
+  <header>
+   <div class="search">
+    <label for="bm-search">検索</label>
+    <input id="bm-search" v-model="search" :disabled="bmSaving" type="text" placeholder="項目名・アドレス・値の説明を検索" autocomplete="off" spellcheck="false" @keydown.esc.stop.prevent="search = ''" />
+    <button type="button" :disabled="!search || bmSaving" aria-label="検索を解除" title="検索を解除" @click="search = ''">×</button>
+   </div>
+   <div class="actions"><button :disabled="bmSaving" aria-label="閉じる" @click="close">×</button></div>
+  </header>
   <p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
   <div v-else class="body">
    <div class="grid">
@@ -182,6 +223,10 @@ async function close() { if (!bmSaving.value) await getCurrentWindow().close(); 
 <style scoped>
 .bm-parameter { height:100%; display:flex; flex-direction:column; font:12px 'Meiryo',sans-serif; color:#263b50; background:white; }
 header { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid #ddd; }
+.search { display:flex; flex:1; min-width:0; align-items:center; gap:6px; }
+.search label { flex-shrink:0; }
+.search input { flex:1; min-width:0; max-width:480px; box-sizing:border-box; padding:4px 6px; border:1px solid #c7d5e5; border-radius:4px; font:inherit; color:inherit; }
+.search button { flex-shrink:0; width:26px; height:26px; padding:0; border:1px solid #c7d5e5; border-radius:4px; background:#f6f9fc; cursor:pointer; }
 .actions { margin-left:auto; display:flex; gap:10px; align-items:center; }
 button { font:inherit; color:inherit; }
 .actions button { border:0; background:none; font-size:16px; cursor:pointer; }

@@ -4,10 +4,13 @@ export type BmEntry = {
   bitHigh?: number
   bitLow?: number
   values: Record<number, string>
+  defaultMeaning?: string
   valueType: 'enum' | 'bcd' | 'ascii' | 'hex'
   bcdStep?: number
   bcdMin?: string
   bcdMax?: string
+  hexMin?: string
+  hexMax?: string
   sjis?: boolean
 }
 export type BmDefMap = Record<number, BmEntry[]>
@@ -54,6 +57,11 @@ export function parseBmDefText(text: string): BmDefMap {
     }
     // 値行: HH:"意味" (カンマ区切り複数可) / 00-99:"BCD":1 / ASC(n)
     if (currentAddr >= 0 && currentEntry) {
+      const defaultMatch = line.match(/^\*:"([^"]+)"$/)
+      if (defaultMatch) {
+        currentEntry.defaultMeaning = defaultMatch[1]
+        continue
+      }
       const bcdMatch = line.match(/^([0-9A-Fa-f]+)-([0-9A-Fa-f]+):"BCD":([0-9]+)$/)
       if (bcdMatch) {
         currentEntry.valueType = 'bcd'
@@ -81,6 +89,8 @@ export function parseBmDefText(text: string): BmDefMap {
       const hexRangeMatch = line.match(/^([0-9A-Fa-f]+)-([0-9A-Fa-f]+):"HEX":([0-9A-Fa-f]+)$/)
       if (hexRangeMatch) {
         currentEntry.valueType = 'hex'
+        currentEntry.hexMin = hexRangeMatch[1]
+        currentEntry.hexMax = hexRangeMatch[2]
         continue
       }
       const valueRegex = /([0-9A-Fa-f]+):"([^"]+)"/g
@@ -151,10 +161,11 @@ function formatBmParameterValue(entry: BmEntry, bytes: number[]) {
 
   if (entry.valueType === 'bcd') {
     const digits = tryDecodeBcdBytes(bytes) ?? bytes.map(byte => byte.toString(16).toUpperCase().padStart(2, '0')).join('')
+    const specialMeaning = entry.values[parseInt(bytes.map(byte => byte.toString(16).padStart(2, '0')).join(''), 16)]
     return {
       valueText: digits,
-      meaning: `BCD:${entry.bcdStep ?? 1}単位`,
-      summary: digits,
+      meaning: specialMeaning ?? `BCD:${entry.bcdStep ?? 1}単位`,
+      summary: specialMeaning ?? digits,
       valueKind: 'bcd' as const,
       isUndefined: false,
     }
@@ -178,10 +189,11 @@ function formatBmParameterValue(entry: BmEntry, bytes: number[]) {
   if (entry.valueType === 'hex') {
     const hex = bytes.map(byte => byte.toString(16).toUpperCase().padStart(2, '0')).join(' ')
     const dec = bytes.map(byte => byte.toString(10)).join(' ')
+    const specialMeaning = entry.values[parseInt(hex.replace(/ /g, ''), 16)]
     return {
       valueText: hex,
-      meaning: dec,
-      summary: hex,
+      meaning: specialMeaning ?? dec,
+      summary: specialMeaning ?? hex,
       valueKind: 'hex' as const,
       isUndefined: false,
     }
@@ -189,7 +201,7 @@ function formatBmParameterValue(entry: BmEntry, bytes: number[]) {
 
   const valueHex = bytes.map(byte => byte.toString(16).toUpperCase().padStart(2, '0')).join('')
   const value = parseInt(valueHex, 16)
-  const meaning = resolveBmEnumMeaning(entry, value) ?? '未定義'
+  const meaning = resolveBmEnumMeaning(entry, value) ?? entry.defaultMeaning ?? '未定義'
   return {
     valueText: valueHex,
     meaning,
