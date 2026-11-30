@@ -1,7 +1,7 @@
 {
   "identifier": "default",
   "description": "メインウィンドウのデフォルトケーパビリティ",
-  "windows": ["main", "daily-report-*", "receipt-*"],
+  "windows": ["main", "daily-report-*", "receipt-*", "bm-parameter-*"],
   "permissions": [
     "core:path:default",
     "core:event:default",

@@ -6,6 +6,11 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     {
+      path: "/bm-parameter",
+      component: () => import("../pages/BmParameterView.vue"),
+      props: route => ({ directory: typeof route.query.directory === 'string' ? route.query.directory : '' }),
+    },
+    {
       path: "/receipt",
       component: () => import("../pages/ReceiptView.vue"),
       props: route => ({ directory: typeof route.query.directory === 'string' ? route.query.directory : '' }),

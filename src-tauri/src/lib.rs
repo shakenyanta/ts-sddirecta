@@ -6,6 +6,8 @@ fn greet(name: &str) -> String {
 
 mod diagnostics;
 mod receipt;
+mod bm_parameter;
+mod bm_edit;
 mod daily_report;
 mod edition;
 mod file_bc;
@@ -296,6 +298,44 @@ async fn open_receipt(directory: String, app: tauri::AppHandle) -> Result<(), St
     }
     window.show().map_err(|e| e.to_string())?;
     diagnostics::record("INFO", &format!("receipt window opened directory={directory:?}"));
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_bm_parameter(directory: String, app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if EXIT_WAITING.load(Ordering::SeqCst) || WRITE_RUNNING.load(Ordering::SeqCst) || sd_worker::is_busy() {
+        return Err("SD処理中または終了処理中です".into());
+    }
+    let checked_directory = directory.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        source_directory::file_to_open(
+            checked_directory,
+            "FILE-BM.002",
+        )
+    }).await.map_err(|e| e.to_string())??;
+    let label = format!("bm-parameter-{}", directory.as_bytes().iter()
+        .map(|byte| format!("{byte:02x}")).collect::<String>());
+    if let Some(window) = app.get_webview_window(&label) {
+        window.unminimize().map_err(|e| e.to_string())?;
+        return window.set_focus().map_err(|e| e.to_string());
+    }
+    let mut query = tauri::Url::parse("http://localhost/").map_err(|e| e.to_string())?;
+    query.query_pairs_mut().append_pair("directory", &directory);
+    let url = format!("index.html#/bm-parameter?{}", query.query().unwrap_or_default());
+    let window = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+        .title("FILE-BMパラメータ - FILE-BM.002")
+        .inner_size(900.0, 600.0)
+        .min_inner_size(480.0, 300.0)
+        .resizable(true)
+        .visible(false)
+        .build().map_err(|e| e.to_string())?;
+    if let Err(error) = window_layout::fit_startup_window(&window) {
+        diagnostics::record("WARN", &format!("BM parameter window layout failed: {error}"));
+        window.maximize().map_err(|e| e.to_string())?;
+    }
+    window.show().map_err(|e| e.to_string())?;
+    diagnostics::record("INFO", &format!("BM parameter window opened directory={directory:?}"));
     Ok(())
 }
 
@@ -805,6 +845,9 @@ pub fn run() {
             open_grid_file,
             open_daily_report,
             open_receipt,
+            open_bm_parameter,
+            bm_parameter::read_bm_parameter,
+            bm_parameter::edit_bm_parameter,
             receipt::read_receipts,
             read_daily_report,
             open_diagnostic_log,
@@ -830,7 +873,7 @@ pub fn run() {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 use tauri::Manager;
                 for (label, child) in window.app_handle().webview_windows() {
-                    if label.starts_with("daily-report-") || label.starts_with("receipt-") {
+                    if label.starts_with("daily-report-") || label.starts_with("receipt-") || label.starts_with("bm-parameter-") {
                         let _ = child.destroy();
                     }
                 }

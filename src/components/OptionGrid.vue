@@ -10,7 +10,7 @@ const props = defineProps<{ files: {
     updateNo?: string; updateVer?: string; condition?: string; carType?: string;
     icon?: string;
 }[]; directory: string; disabled?: boolean; variant?: 'files' | 'output' | 'general' }>();
-const emit = defineEmits<{ openReceipt: []; openFile: [filename: string]; analyzeDailyReport: [filename: string] }>();
+const emit = defineEmits<{ openReceipt: []; openBmParameter: []; openFile: [filename: string]; analyzeDailyReport: [filename: string] }>();
 
 function formatFileSize(bytes: number): string {
     const units = ['バイト', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
@@ -190,7 +190,7 @@ const backgroundColumns = computed(() => columns.value
                                 <button type="button" class="details-button" :disabled="disabled"
                                     :title="file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示'"
                                     :aria-label="file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示'"
-                                    @click.stop="file.filename === 'FILE-BQ.001' && emit('openReceipt')">
+                                    @click.stop="file.filename === 'FILE-BQ.001' ? emit('openReceipt') : emit('openBmParameter')">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <path d="M3 5h15M3 10h8M3 15h5" />

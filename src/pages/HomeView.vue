@@ -1367,6 +1367,19 @@ async function openReceipt(output = false) {
         openingReceipt.value = false;
     }
 }
+const openingBmParameter = ref(false);
+async function openBmParameter(output = false) {
+    const directory = output ? outputDirectory.value : displayedDirectory.value;
+    if (!directory || openingBmParameter.value || initializing.value || writing.value || closing.value || (output && outputLoading.value)) return;
+    openingBmParameter.value = true;
+    try {
+        await invoke('open_bm_parameter', { directory });
+    } catch (error) {
+        await appendMessage({ text: `FILE-BMパラメータを開けませんでした: ${String(error)}`, warning: true });
+    } finally {
+        openingBmParameter.value = false;
+    }
+}
 async function openDailyReport(filename: string) {
     if (!features.value.optionPanel || openingDailyReport.value || initializing.value || writing.value
         || closing.value || outputLoading.value) return;
@@ -1550,7 +1563,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 				</div>
 				<div v-show="activeOptionTab === 'files'" id="option-panel-files" class="option-tab-panel"
 					role="tabpanel" aria-labelledby="option-tab-files" tabindex="0">
-					<OptionGrid :directory="displayedDirectory" :files="optionFiles" :disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-file="openGridFile" />
+					<OptionGrid :directory="displayedDirectory" :files="optionFiles" :disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-bm-parameter="openBmParameter()" @open-file="openGridFile" />
 				</div>
 				<div v-show="activeOptionTab === 'file-info'" id="option-panel-file-info" class="option-tab-panel"
 					role="tabpanel" aria-labelledby="option-tab-file-info" tabindex="0" :aria-busy="directoryFilesLoading">
@@ -1564,7 +1577,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
                     <p v-if="outputLoading" class="output-status" role="status">outputを読み込んでいます…</p>
                     <p v-else-if="outputError" class="output-status" role="alert">{{ outputError }}</p>
                     <p v-else-if="!outputFiles.length" class="output-status" role="status">outputにCSVと一致するファイルがありません。全エリアSD読込後に表示されます。</p>
-                    <OptionGrid variant="output" :directory="outputDirectory" :files="outputFiles" :disabled="initializing || writing || closing || outputLoading || openingDailyReport" @open-receipt="openReceipt(true)" @open-file="openGridFile($event, true)" @analyze-daily-report="openDailyReport" />
+                    <OptionGrid variant="output" :directory="outputDirectory" :files="outputFiles" :disabled="initializing || writing || closing || outputLoading || openingDailyReport" @open-receipt="openReceipt(true)" @open-bm-parameter="openBmParameter(true)" @open-file="openGridFile($event, true)" @analyze-daily-report="openDailyReport" />
                 </div>
 				<div v-show="activeOptionTab === 'history'" id="option-panel-history" class="option-tab-panel history-panel"
 					role="tabpanel" aria-labelledby="option-tab-history" tabindex="0">
