@@ -80,7 +80,7 @@ const bmEditHint = computed(() => {
 
 async function onEditFileBmRow(row: FileBmParameterRow) {
   if (bmSaving.value) return
-  if (bmEdit.value?.row === row) {
+  if (bmEdit.value && key(bmEdit.value.row) === key(row)) {
     cancelBmEdit()
     return
   }
@@ -208,7 +208,7 @@ async function close() { if (!bmSaving.value) await getCurrentWindow().close(); 
      <tbody><tr v-for="row in displayRows" :key="key(row)" :class="[row.valueKind, { undefined: row.isUndefined, diff: differs(row) }]">
       <td><b class="address">{{ row.addressLabel }}</b> <span v-if="differs(row)" title="差分あり">≠ </span><span>[{{ row.label }}]</span></td>
       <td class="edit"><button :disabled="bmSaving || !row.editTarget" aria-label="値を変更" title="変更" @click="onEditFileBmRow(row)">✏️</button></td>
-      <td :class="{ selected: selected === key(row) }" @click="selected = key(row)"><BmInlineEditor v-if="bmEdit?.row === row" v-model="bmDraft" :options="bmEditOptions" :busy="bmSaving" :error="bmEditError" :hint="bmEditHint" :is-bit="bmEditIsBit" @save="saveBmEdit" @cancel="cancelBmEdit" /><template v-else><b class="value">{{ row.valueText }}</b> [{{ row.meaning }}]</template></td>
+      <td :class="{ selected: selected === key(row) }" @click="selected = key(row)"><BmInlineEditor v-if="bmEdit && key(bmEdit.row) === key(row)" v-model="bmDraft" :options="bmEditOptions" :busy="bmSaving" :error="bmEditError" :hint="bmEditHint" :is-bit="bmEditIsBit" @save="saveBmEdit" @cancel="cancelBmEdit" /><template v-else><b class="value">{{ row.valueText }}</b> [{{ row.meaning }}]</template></td>
       <td class="source">{{ sourceText(row) }}</td>
      </tr></tbody>
     </table>

@@ -3,6 +3,8 @@ const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
 const ts = require('typescript');
 const vue = require('vue');
+const { parse, compileScript } = require('@vue/compiler-sfc');
+const { renderToString } = require('@vue/server-renderer');
 
 function compile(source, requireModule = require, props) {
   const js = ts.transpileModule(source, { compilerOptions: {
@@ -45,7 +47,7 @@ async function view(t, initialValues = {}) {
   t.after(() => scope.stop());
   const source = readFileSync('src/pages/BmParameterView.vue', 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
   const ui = scope.run(() => compile(source + `
-    return { rows, displayRows, filters, search, differs, onEditFileBmRow, bmDraft, bmEditError, bmEdit, bmEditOptions, saveBmEdit, loadError };
+    return { rows, displayRows, filters, search, differs, onEditFileBmRow, bmDraft, bmEditError, bmEdit, bmEditOptions, bmEditHint, bmEditIsBit, bmSaving, saveBmEdit, cancelBmEdit, key, loadError };
   `, name => {
     if (name === 'vue') return { ...vue, onMounted: callback => { mount = callback; } };
     if (name.endsWith('/bmParameter')) return parameters;
@@ -76,6 +78,38 @@ async function view(t, initialValues = {}) {
   await mount();
   return { ui, calls, fail: () => { failSave = true; } };
 }
+
+test('pen click renders enum choices, numeric input, and toggles the editor closed', async t => {
+  const { ui, calls } = await view(t, { [0xb]: 0xff });
+  const { descriptor } = parse(readFileSync('src/components/BmInlineEditor.vue', 'utf8'));
+  const editor = compile(compileScript(descriptor, { id: 'bm-editor-test', inlineTemplate: true }).content).default;
+  const template = readFileSync('src/pages/BmParameterView.vue', 'utf8')
+    .match(/<BmInlineEditor[\s\S]*?<\/template>/)[0];
+  async function render(row) {
+    return renderToString(vue.createSSRApp({
+      components: { BmInlineEditor: editor },
+      setup: () => ({ ...ui, row }),
+      render: vue.compile(template),
+    }));
+  }
+  const gps = ui.rows.value.find(row => row.address === 0xb);
+  assert.doesNotMatch(await render(gps), /<select/);
+  await ui.onEditFileBmRow(gps);
+  const html = await render(gps);
+  assert.match(html, /<select/);
+  assert.match(html, /FF \[無\]/);
+  assert.match(html, /<select value="255"/);
+  assert.match(html, /確定して保存/);
+  assert.match(html, /キャンセル/);
+  await ui.onEditFileBmRow(gps);
+  assert.equal(ui.bmEdit.value, null);
+  assert.doesNotMatch(await render(gps), /<select/);
+  const numeric = ui.rows.value.find(row => row.address === 0x11);
+  await ui.onEditFileBmRow(numeric);
+  assert.match(await render(numeric), /<input/);
+  assert.doesNotMatch(await render(numeric), /<select/);
+  assert.equal(calls.length, 1);
+});
 
 test('work edit updates differences, filters, and leaves comparison snapshot unchanged', async t => {
   const { ui, calls } = await view(t);
