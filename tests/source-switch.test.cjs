@@ -13,6 +13,11 @@ function utility(path) {
   return exports;
 }
 
+class PasteTarget {
+  constructor(editable = false) { this.isContentEditable = editable; }
+  closest() { return this.formControl ? this : null; }
+}
+
 // Exercise the actual view setup with IPC/lifecycle boundaries replaced; no WebView or SD access.
 function view(invoke, clock = performance, DateClass = Date, storage, optionPanel = true, clipboardWrite, initializeEdition = async () => {}) {
   const source = readFileSync('src/pages/HomeView.vue', 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
@@ -20,6 +25,8 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
   let mount, unmount, listener, timer, copied, unlistened = false;
   const eventListeners = new Map();
   const keyListeners = new Set();
+  const pasteListeners = new Set();
+  const document = { querySelector: () => null };
   const bindings = {
     initializeEdition,
     localStorage: storage ?? { getItem: () => null, setItem: () => {} },
@@ -35,10 +42,12 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     getCurrentWebview: () => ({ onDragDropEvent: async fn => { listener = fn; return () => { unlistened = true; }; } }),
     invoke,
     navigator: { clipboard: { writeText: clipboardWrite ?? (async text => { copied = text; }) } },
+    HTMLElement: PasteTarget,
+    document,
     listen: async (name, fn) => { eventListeners.set(name, fn); return () => eventListeners.delete(name); },
     window: {
-      addEventListener: (name, fn) => { if (name === 'keydown') keyListeners.add(fn); },
-      removeEventListener: (name, fn) => { if (name === 'keydown') keyListeners.delete(fn); },
+      addEventListener: (name, fn) => { if (name === 'keydown') keyListeners.add(fn); if (name === 'paste') pasteListeners.add(fn); },
+      removeEventListener: (name, fn) => { if (name === 'keydown') keyListeners.delete(fn); if (name === 'paste') pasteListeners.delete(fn); },
     },
     setInterval: fn => { timer = fn; return 1; },
     clearInterval: () => { timer = undefined; },
@@ -66,6 +75,13 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
       onSdWrite, onSdRead, onSdFfInitialize, onSdFormat, startSdFormat, formatPlan, formatLabel, formatSimpleTest, formatStep, formatLabelValid, writeStage, canSdRead, popupTitle, statusLabel, closeWriteDialog, copyWriteLog, openDiagnosticLog, failureDetails, writeDialogOpen, writeLog, writing, pendingPlan, progress, percent, currentRun, transientNotice, operationStatus, operationDetail };
   `)(...Object.values(bindings));
   return { ...api, mount: () => mount(), unmount: () => unmount(),
+    document,
+    paste: (text, target = new PasteTarget(), defaultPrevented = false) => {
+      const event = { target, defaultPrevented, clipboardData: { getData: type => type === 'text/plain' ? text : '' },
+        preventDefault() { this.defaultPrevented = true; } };
+      for (const fn of pasteListeners) fn(event);
+      return event.defaultPrevented;
+    },
     get dropReady() { return !!listener; },
     drop: paths => listener({ payload: { type: 'drop', paths } }),
     event: (name, payload) => eventListeners.get(name)?.({ payload }),
@@ -1278,6 +1294,61 @@ function backend(overrides = {}) {
     }
   };
 }
+
+test('pasted quoted folder, file and UNC paths use the drop loader and history in both editions', async () => {
+  for (const optionPanel of [true, false]) {
+    const paths = ['C:\\案件 A', 'C:\\案件 A\\FILE-AA.001', '\\\\server\\share\\案件 A'];
+    const resolved = [];
+    const ui = view(backend({ resolve_drop_directory: ({ paths }) => {
+      resolved.push(paths);
+      return paths[0].endsWith('FILE-AA.001') ? 'C:\\案件 A' : paths[0];
+    } }), performance, Date, undefined, optionPanel);
+    await ui.mount();
+    for (const path of paths) {
+      assert.equal(ui.paste(`  "${path}"\r\n`), true);
+      await until(() => !ui.initializing.value);
+      assert.deepEqual(resolved.at(-1), [path]);
+      assert.deepEqual(ui.dropHistory.value.at(-1).paths, [path]);
+      assert.equal(ui.sourceDirectory.value, path.endsWith('FILE-AA.001') ? 'C:\\案件 A' : path);
+    }
+    assert.ok(panelContents(ui).includes('パスを貼り付けて読込'));
+    ui.unmount();
+    assert.equal(ui.paste('C:\\after-unmount'), false);
+    assert.equal(ui.dropHistory.value.length, paths.length);
+  }
+});
+
+test('paste preserves text editing, dialogs, busy operations and invalid text without changing the source', async () => {
+  const ui = view(backend());
+  await ui.mount();
+  const original = ui.sourceDirectory.value;
+  const control = new PasteTarget();
+  control.formControl = true;
+  for (const target of [control, new PasteTarget(true)]) assert.equal(ui.paste('C:\\ignored', target), false);
+  ui.paste('C:\\ignored', undefined, true);
+  ui.document.querySelector = () => ({});
+  assert.equal(ui.paste('C:\\ignored'), false);
+  ui.document.querySelector = () => null;
+  for (const state of [ui.initializing, ui.writing, ui.closing]) {
+    state.value = true;
+    assert.equal(ui.paste('C:\\blocked'), true);
+    state.value = false;
+  }
+  for (const text of ['', 'ordinary text', 'relative\\folder', 'C:relative', 'C:\\one\nC:\\two', '"C:\\unclosed']) ui.paste(text);
+  assert.equal(ui.sourceDirectory.value, original);
+  assert.deepEqual(ui.dropHistory.value, []);
+  ui.unmount();
+});
+
+test('unreachable pasted paths report the existing access error and remain in history', async () => {
+  const ui = view(backend({ resolve_drop_directory: () => { throw Error('アクセスできません'); } }));
+  await ui.mount();
+  ui.paste('C:\\missing');
+  await until(() => !ui.initializing.value);
+  assert.match(ui.pathError.value, /アクセスできません/);
+  assert.deepEqual(ui.dropHistory.value[0].paths, ['C:\\missing']);
+  ui.unmount();
+});
 
 test('drop history records each accepted operation in both editions with original paths and distinct IDs', async () => {
   const timestamp = 1794375128000;

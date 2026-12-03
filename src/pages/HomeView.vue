@@ -696,6 +696,7 @@ onMounted(async () => {
 	// Synchronous restore completes before registering drops, avoiding startup races.
 	restoreDropHistory();
 	window.addEventListener('keydown', onRefreshKey, true);
+	window.addEventListener('paste', onPastePath);
 	window.addEventListener('pagehide', saveFolderState);
 	try {
 		const unlisten = await listen<WriteProgress>('sd-progress', event => acceptProgress(event.payload));
@@ -746,15 +747,7 @@ onMounted(async () => {
 			}
 			dragging.value = event.payload.type === 'enter' || event.payload.type === 'over';
 			if (event.payload.type === 'drop') {
-				// Record accepted operations before loading; failures remain in history.
-				dropHistory.value.push({
-					id: crypto.randomUUID(),
-					droppedAt: Date.now(),
-					paths: [...event.payload.paths],
-				});
-				setOptionTab('files');
-				void initializeSource(event.payload.paths);
-				saveDropHistory();
+				openSourcePaths(event.payload.paths);
 			}
 		});
 		if (disposed) { unlisten(); return; }
@@ -766,6 +759,34 @@ onMounted(async () => {
 	// A drop received during startup takes priority over the exe directory.
 	if (generation === 0 && !await restoreFolderState() && !disposed && generation === 0) await initializeSource();
 });
+
+function openSourcePaths(paths: string[], pathSource: 'drop' | 'paste' = 'drop') {
+	// Record accepted operations before loading; failures remain in history.
+	dropHistory.value.push({ id: crypto.randomUUID(), droppedAt: Date.now(), paths: [...paths] });
+	setOptionTab('files');
+	void initializeSource(paths, undefined, false, pathSource);
+	saveDropHistory();
+}
+
+function onPastePath(event: ClipboardEvent) {
+	if (disposed || event.defaultPrevented) return;
+	const target = event.target;
+	if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) return;
+	if (document.querySelector('dialog[open]')) return;
+	const text = event.clipboardData?.getData('text/plain').trim();
+	if (!text) return;
+	event.preventDefault();
+	if (historyBusy.value) {
+		showNotice(closing.value ? '終了処理中のため変更できません' : writing.value ? 'SD処理中のため変更できません' : '読込中のため変更できません');
+		return;
+	}
+	const path = text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
+	if (!/^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path) || /[\r\n\0]/.test(path)) {
+		showNotice('ファイルまたはフォルダーのフルパスを1つ貼り付けてください');
+		return;
+	}
+	openSourcePaths([path], 'paste');
+}
 
 function onRefreshKey(event: KeyboardEvent) {
 	if (event.key !== 'F5') return;
@@ -779,7 +800,7 @@ function onRefreshKey(event: KeyboardEvent) {
 	void initializeSource(undefined, sourceDirectory.value || undefined);
 }
 
-async function initializeSource(paths?: string[], refreshDirectory?: string, preserveTree = false, pathSource: 'drop' | 'history' | 'registered' = 'drop') {
+async function initializeSource(paths?: string[], refreshDirectory?: string, preserveTree = false, pathSource: 'drop' | 'paste' | 'history' | 'registered' = 'drop') {
 	if (closing.value) return;
 	if (writing.value) { showNotice('SD処理中のため変更できません'); return; }
 	if (paths) messages.value = [];
@@ -824,7 +845,7 @@ async function initializeSource(paths?: string[], refreshDirectory?: string, pre
 		if (!preserveTree) resetFolderTree(directory);
 		if (preserveTree) await appendMessage(`フォルダー選択：${directory.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || directory}`);
 		else if (refreshDirectory) await appendMessage('F5：表示を更新');
-		else if (paths) await appendMessage(pathSource === 'history' ? '履歴から再読込' : pathSource === 'registered' ? '登録フォルダーを選択' : 'ドラッグ＆ドロップ');
+		else if (paths) await appendMessage(pathSource === 'history' ? '履歴から再読込' : pathSource === 'registered' ? '登録フォルダーを選択' : pathSource === 'paste' ? 'パスを貼り付けて読込' : 'ドラッグ＆ドロップ');
 		await nextTick();
 		if (!active()) return;
 		if (!preserveTree && pathList.value) pathList.value.scrollTop = pathList.value.scrollHeight;
@@ -895,6 +916,7 @@ onUnmounted(() => {
 	menuObserver?.disconnect();
     textObserver?.disconnect();
 	window.removeEventListener('keydown', onRefreshKey, true);
+	window.removeEventListener('paste', onPastePath);
 });
 
 async function refreshMatchedFiles(report = false) {
