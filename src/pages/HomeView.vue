@@ -12,6 +12,7 @@ import { folderTreeStorageKey, parseFolderTreeState, type FolderTreeState } from
 import { dropHistoryStorageKey, parseDropHistoryState, type DropHistoryEntry, type DropHistoryState } from '../utils/dropHistoryState';
 import { defaultHistoryPathRules, fixedHistoryPathRules, editableHistoryPathRules, historyPathRulesStorageKey, parseHistoryPathRules, validateHistoryPathRules, historyDisplayPath, historyPathColors, historyPathColorStyle, historyPathsColorStyle, type HistoryPathRule } from '../utils/historyPath';
 import { createLogScroller } from '../utils/logScroll';
+import { reportWebviewReady } from '../utils/webviewRecovery';
 import { formatFileTimestamp } from '../utils/fileTimestamp';
 import { FileIconCache, type IconFile } from '../utils/fileIconCache';
 import { parseSdDirectCsv, type AddressRange, type SdArea } from '../utils/sdDirectCsv';
@@ -239,7 +240,20 @@ function navigateOptionTab(event: KeyboardEvent, index: number) {
 const sourceDirectory = ref('');
 const dragging = ref(false);
 const initializing = ref(false);
-const writing = ref(false);
+// Remain locked until Rust confirms whether an operation survived the old view.
+const writing = ref(true);
+let restoringSession = true;
+let sessionLoading = true;
+let sessionRevision = -1;
+let sessionUnlisten: UnlistenFn | undefined;
+let pendingSession: SdSession | null = null;
+interface SdSession {
+    run_id: string; kind: 'write' | 'read' | 'ff' | 'format'; running: boolean;
+    preparation: boolean; simple_test: boolean; revision: number;
+    progress: WriteProgress | null; operation: OperationStatus | null;
+    result: WriteProgress | FormatResult | FormatPlan | WritePlan | null;
+    error: string | null; milestones: WriteProgress[];
+}
 const sdMenu = ref<InstanceType<typeof SdMenu> | null>(null);
 interface FormatPlan { run_id: string; drive: string; file_system: string; target: { capacity: number } }
 interface FormatResult { drive: string; file_system: string; capacity: number; label: string }
@@ -705,6 +719,20 @@ onMounted(async () => {
         const stopOperation = await listen<OperationStatus>('sd-operation', event => acceptOperation(event.payload));
         if (disposed) { stopOperation(); return; }
         operationUnlisten = stopOperation;
+        const stopSession = await listen<SdSession>('sd-session-finished', event => {
+            if (sessionLoading) {
+                if (!pendingSession || event.payload.revision > pendingSession.revision) pendingSession = event.payload;
+            } else if (restoringSession) { void restoreSdSession(event.payload); }
+        });
+        if (disposed) { stopSession(); return; }
+        sessionUnlisten = stopSession;
+        const snapshot = await invoke<SdSession | null>('get_sd_session');
+        const latest = pendingSession && (!snapshot || pendingSession.revision > snapshot.revision) ? pendingSession : snapshot;
+        if (disposed) return;
+        sessionLoading = false;
+        if (latest) await restoreSdSession(latest);
+        else writing.value = false;
+        await reportWebviewReady();
 		const closeListener = await listen('sd-close-blocked', () => showNotice('SD処理中のため終了できません'));
 		if (disposed) { closeListener(); return; }
 		closeUnlisten = closeListener;
@@ -757,7 +785,7 @@ onMounted(async () => {
 	}
 	if (disposed) return;
 	// A drop received during startup takes priority over the exe directory.
-	if (generation === 0 && !await restoreFolderState() && !disposed && generation === 0) await initializeSource();
+    await restoreStartupSource();
 });
 
 function openSourcePaths(paths: string[], pathSource: 'drop' | 'paste' = 'drop') {
@@ -908,6 +936,7 @@ onUnmounted(() => {
 	generation++;
 	unlistenDrop?.();
 	progressUnlisten?.();
+    sessionUnlisten?.();
     operationUnlisten?.();
 	closeUnlisten?.();
 	for (const stop of shutdownUnlisteners) stop();
@@ -1026,10 +1055,83 @@ async function openDiagnosticLog() {
     catch (error) { transientNotice.value = `診断ログを開けませんでした: ${String(error)}`; }
 }
 
+let restoringStartupSource = false;
+async function restoreStartupSource() {
+    if (restoringStartupSource || writing.value || disposed || generation !== 0) return;
+    restoringStartupSource = true;
+    try {
+        if (!await restoreFolderState() && !disposed && generation === 0) await initializeSource();
+    } finally { restoringStartupSource = false; }
+}
+
+async function restoreSdSession(snapshot: SdSession) {
+    if (disposed || !restoringSession || snapshot.revision <= sessionRevision) return;
+    sessionRevision = snapshot.revision;
+    currentRun.value = snapshot.run_id;
+    operationKind.value = snapshot.kind;
+    formatSimpleTest.value = snapshot.simple_test;
+    formatPlan.value = null; // Never restore an executable confirmation or replay an SD command.
+    formatResult.value = null;
+    formatStep.value = 0;
+    formatLoggedSteps.clear();
+    operationError.value = '';
+    progress.value = null;
+    operationStatus.value = null;
+    writeTotal.value = snapshot.progress?.total ?? 0;
+    writeLog.value = ['画面を復旧し、SD処理の状態を再取得しました。操作の再実行はしていません。'];
+    writeLogScroller.reset();
+    clearInterval(elapsedTimer);
+    elapsedTimer = undefined;
+    elapsedMs.value = snapshot.progress?.elapsed_ms ?? 0;
+    elapsedAnchor = performance.now() - elapsedMs.value;
+    writing.value = true; // acceptProgress requires an active session while restoring.
+    writeStage.value = 'prepare';
+    for (const milestone of snapshot.milestones) acceptProgress(milestone);
+    const lastMilestone = snapshot.milestones[snapshot.milestones.length - 1];
+    if (snapshot.progress && (!lastMilestone || snapshot.progress.stage !== lastMilestone.stage
+        || snapshot.progress.elapsed_ms !== lastMilestone.elapsed_ms || snapshot.progress.index !== lastMilestone.index)) {
+        acceptProgress(snapshot.progress);
+    }
+    if (snapshot.operation) acceptOperation(snapshot.operation);
+    if (snapshot.running && !elapsedTimer) {
+        elapsedTimer = setInterval(() => { elapsedMs.value = Math.max(0, performance.now() - elapsedAnchor); }, 100);
+    }
+    if (!snapshot.running) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = undefined;
+        operationStatus.value = null;
+        if (snapshot.error) {
+            operationError.value = snapshot.error;
+            writeStage.value = 'failed';
+            appendWriteMessage({ text: `処理失敗: ${snapshot.error}`, warning: true });
+        } else if (snapshot.preparation) {
+            writeStage.value = 'failed';
+            appendWriteMessage({ text: '準備処理は終了しましたが、SD操作は開始していません。この画面を閉じて、内容を再確認してから操作してください。', warning: true });
+        } else if (snapshot.kind === 'format' && snapshot.result) {
+            formatResult.value = snapshot.result as FormatResult;
+            formattedDrive = formatResult.value.drive;
+            formatStep.value = formatTotal.value;
+            writeStage.value = 'done';
+            appendWriteMessage('フォーマット完了');
+        } else if (snapshot.result) {
+            // Also accept the returned terminal result if the last event was lost.
+            acceptProgress(snapshot.result as WriteProgress);
+        }
+    }
+    writing.value = snapshot.running;
+    writeDialogOpen.value = true;
+    await nextTick();
+    if (disposed) return;
+    if (!writeDialog.value?.open) writeDialog.value?.showModal();
+    await invoke('sd_session_restored', { runId: snapshot.run_id });
+    if (!snapshot.running) void restoreStartupSource().catch(error => appendMessage({ text: `表示の復元に失敗しました: ${String(error)}`, warning: true }));
+}
+
 async function onSdWrite(drive: string) {
 	if (writeDialogOpen.value || writing.value || closing.value || initializing.value || !drive || !sourceDirectory.value) return;
     void appendMessage('「SD書込」ボタン押下');
 	if (!progressUnlisten) { await appendMessage('進捗通知を受信できません。アプリを再起動してください'); return; }
+    restoringSession = false;
     operationKind.value = 'write';
     operationError.value = '';
 	writing.value = true;
@@ -1098,6 +1200,7 @@ async function onSdWrite(drive: string) {
 async function onSdRead(drive: string) {
     if (writeDialogOpen.value || writing.value || closing.value || initializing.value || !drive || !sourceDirectory.value) return;
     if (!progressUnlisten) { await appendMessage('進捗通知を受信できません。アプリを再起動してください'); return; }
+    restoringSession = false;
     operationKind.value = 'read';
     operationError.value = '';
     writing.value = true;
@@ -1147,6 +1250,7 @@ async function onSdRead(drive: string) {
 async function onSdFfInitialize(drive: string) {
     if (writeDialogOpen.value || writing.value || closing.value || initializing.value || !drive || !sourceDirectory.value) return;
     if (!progressUnlisten) { await appendMessage('進捗通知を受信できません。アプリを再起動してください'); return; }
+    restoringSession = false;
     operationKind.value = 'ff';
     operationError.value = '';
     writing.value = true;
@@ -1199,6 +1303,7 @@ function latestProgress(): WriteProgress | null { return progress.value; }
 async function onSdFormat(drive: string) {
     if (writeDialogOpen.value || writing.value || closing.value || initializing.value || !drive) return;
     if (!progressUnlisten) { await appendMessage('進捗通知を受信できません。アプリを再起動してください'); return; }
+    restoringSession = false;
     operationKind.value = 'format';
     operationError.value = '';
     writing.value = true;
@@ -1282,6 +1387,7 @@ async function startSdFormat() {
 
 function closeWriteDialog() {
     if (writing.value) return;
+    void invoke('dismiss_sd_session', { runId: currentRun.value }).catch(console.error);
     if (operationKind.value === 'format') {
         void invoke('discard_sd_format', { runId: currentRun.value }).catch(() => {});
         formatPlan.value = null;

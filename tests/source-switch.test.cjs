@@ -40,7 +40,12 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     onMounted: fn => { mount = fn; },
     onUnmounted: fn => { unmount = fn; },
     getCurrentWebview: () => ({ onDragDropEvent: async fn => { listener = fn; return () => { unlistened = true; }; } }),
-    invoke,
+    invoke: (command, args) => {
+      if (command === 'get_sd_session') return Promise.resolve(null);
+      if (['sd_session_restored', 'dismiss_sd_session'].includes(command)) return Promise.resolve();
+      return invoke(command, args);
+    },
+    reportWebviewReady: async () => {},
     navigator: { clipboard: { writeText: clipboardWrite ?? (async text => { copied = text; }) } },
     HTMLElement: PasteTarget,
     document,
@@ -74,7 +79,9 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
       sdDirectDictionary, sdloadingDictionary, sdAddressRange, requiredSdCapacity, matchedFiles, writeFiles, optionFiles, canSdWrite, allFileCount, initializing, messages, pathError,
       onSdWrite, onSdRead, onSdFfInitialize, onSdFormat, startSdFormat, formatPlan, formatLabel, formatSimpleTest, formatStep, formatLabelValid, writeStage, canSdRead, popupTitle, statusLabel, closeWriteDialog, copyWriteLog, openDiagnosticLog, failureDetails, writeDialogOpen, writeLog, writing, pendingPlan, progress, percent, currentRun, transientNotice, operationStatus, operationDetail };
   `)(...Object.values(bindings));
-  return { ...api, mount: () => mount(), unmount: () => unmount(),
+  // Tests that call handlers without mounting model an already connected, idle view.
+  api.writing.value = false;
+  return { ...api, mount: () => { api.writing.value = true; return mount(); }, unmount: () => unmount(),
     document,
     paste: (text, target = new PasteTarget(), defaultPrevented = false) => {
       const event = { target, defaultPrevented, clipboardData: { getData: type => type === 'text/plain' ? text : '' },

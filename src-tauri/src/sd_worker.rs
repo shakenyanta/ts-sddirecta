@@ -494,17 +494,16 @@ pub async fn write_batch(
     plan: crate::sd_batch::Plan,
     app: tauri::AppHandle,
 ) -> Result<crate::sd_batch::Progress, String> {
-    use tauri::Emitter;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let log_path = crate::diagnostics::path()?;
         let status_app = app.clone();
         invoke_blocking(
             Operation::Batch { plan, log_path },
             |event| {
-                let _ = app.emit("sd-progress", event);
+                crate::sd_session::progress(&app, event);
             },
             move |status| {
-                let _ = status_app.emit("sd-operation", status);
+                crate::sd_session::operation(&status_app, status);
             },
         )
     })
@@ -517,17 +516,16 @@ pub async fn read_batch(
     plan: crate::sd_batch::Plan,
     app: tauri::AppHandle,
 ) -> Result<crate::sd_batch::Progress, String> {
-    use tauri::Emitter;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let log_path = crate::diagnostics::path()?;
         let status_app = app.clone();
         invoke_blocking(
             Operation::ReadBatch { plan, log_path },
             |event| {
-                let _ = app.emit("sd-progress", event);
+                crate::sd_session::progress(&app, event);
             },
             move |status| {
-                let _ = status_app.emit("sd-operation", status);
+                crate::sd_session::operation(&status_app, status);
             },
         )
     })
@@ -630,17 +628,16 @@ pub async fn ff_batch(
     plan: crate::sd_batch::Plan,
     app: tauri::AppHandle,
 ) -> Result<crate::sd_batch::Progress, String> {
-    use tauri::Emitter;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let log_path = crate::diagnostics::path()?;
         let status_app = app.clone();
         invoke_blocking(
             Operation::FfBatch { plan, log_path },
             |event| {
-                let _ = app.emit("sd-progress", event);
+                crate::sd_session::progress(&app, event);
             },
             move |status| {
-                let _ = status_app.emit("sd-operation", status);
+                crate::sd_session::operation(&status_app, status);
             },
         )
     })
@@ -655,7 +652,6 @@ pub async fn format(
     simple_test: bool,
     app: tauri::AppHandle,
 ) -> Result<crate::sd_format::ResultInfo, String> {
-    use tauri::Emitter;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let log_path = crate::diagnostics::path()?;
         let status_app = app.clone();
@@ -667,10 +663,10 @@ pub async fn format(
                 log_path,
             },
             |event| {
-                let _ = app.emit("sd-progress", event);
+                crate::sd_session::progress(&app, event);
             },
             move |status| {
-                let _ = status_app.emit("sd-operation", status);
+                crate::sd_session::operation(&status_app, status);
             },
         )
     })

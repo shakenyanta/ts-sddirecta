@@ -14,7 +14,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 encoding_rs = "0.8"
-tauri = { version = "2", features = [] }
+# Native recovery host uses WindowBuilder without creating a WebView.
+tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,6 +41,9 @@ windows-sys = { version = "0.52", features = [
 	"Win32_System_SystemServices",
 ] }
 tracing = "0.1"
+# Match the COM types used by the locked Tauri/wry versions.
+webview2-com = "=0.38.2"
+windows = { version = "=0.61.3", features = ["Win32_System_Com"] }
 
 # Portable exe: optimize size without changing panic/unwind behavior.
 [profile.release]

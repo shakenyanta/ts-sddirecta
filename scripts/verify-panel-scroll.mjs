@@ -1,5 +1,5 @@
 // Render the built app in Chromium with mocked IPC. Never access an SD card.
-// Usage: node scripts/verify-panel-scroll.mjs [path-to-chrome-or-edge] [--ff] [--write] [--update] [--format] [--history]
+// Usage: node scripts/verify-panel-scroll.mjs [path-to-chrome-or-edge] [--ff] [--write] [--update] [--format] [--history] [--recovery]
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, mkdtemp } from 'node:fs/promises';
@@ -13,11 +13,32 @@ const verifyWrite = process.argv.includes('--write');
 const verifyUpdate = process.argv.includes('--update');
 const verifyFormat = process.argv.includes('--format');
 const verifyUnassigned = process.argv.includes('--unassigned');
+const verifyLite = process.argv.includes('--lite');
+const verifyRecovery = process.argv.includes('--recovery');
 const verifyHistory = process.argv.includes('--history');
 const root = resolve('dist');
 const csv = await readFile('config/sdDirectaxs.csv', 'utf8');
 const bootstrap = `
 localStorage.setItem('sddirecta-selected-drive', 'H:');
+const recoveryCases = ['write', 'read', 'ff', 'format', 'prepare', 'failed', 'done', 'race'];
+const recoveryIndex = Number(sessionStorage.getItem('recovery-index') || 0);
+const recoveryCase = recoveryCases[recoveryIndex];
+const recoveryKind = ['prepare', 'failed', 'done', 'race'].includes(recoveryCase) ? 'write' : recoveryCase;
+let sdCalls = 0, restoredCalls = 0, readyCalls = 0, dismissCalls = 0;
+const savedProgress = { run_id: 'surviving-run', filename: 'FILE-00.001', index: 1, total: 2,
+  completed: 0, stage: recoveryKind === 'format' ? 'format_volume' : 'write',
+  processed_bytes: 256, total_bytes: 1024, elapsed_ms: 300, file_ms: 100, error: null };
+const terminalProgress = { ...savedProgress, stage: 'done', completed: 2, index: 2,
+  processed_bytes: 1024, elapsed_ms: 600 };
+const savedSession = { run_id: savedProgress.run_id, kind: recoveryKind, running: !['failed', 'done'].includes(recoveryCase),
+  preparation: recoveryCase === 'prepare', simple_test: true, revision: 1,
+  progress: recoveryCase === 'prepare' ? null : recoveryCase === 'done' ? terminalProgress : savedProgress,
+  operation: null, result: recoveryCase === 'done' ? terminalProgress : null,
+  error: recoveryCase === 'failed' ? 'Simulated worker failure' : null, milestones: [] };
+const finishedSession = { ...savedSession, running: false, revision: 3,
+  progress: recoveryCase === 'prepare' ? null : terminalProgress,
+  result: recoveryKind === 'format' ? { drive: 'H:', file_system: 'FAT32', capacity: 512000000, label: 'RECOVERED' }
+    : recoveryCase === 'prepare' ? { entries: [] } : terminalProgress };
 const callbacks = new Map(); const listeners = new Map(); let next = 1;
 let updateChecks = 0; let updateInstalls = 0;
 const historyResolutions = [];
@@ -34,7 +55,19 @@ window.__TAURI_INTERNALS__ = {
   metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
   transformCallback(fn) { const id = next++; callbacks.set(id, fn); return id; },
   async invoke(command, args = {}) {
-    if (command === 'get_edition') return { edition: 'pro', development: true, warning: null };
+    if (command === 'get_sd_session') {
+      if (!${verifyRecovery}) return null;
+      if (recoveryCase === 'race') {
+        setTimeout(() => listeners.get('sd-session-finished')?.({ payload: finishedSession }), 5);
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      return structuredClone(savedSession);
+    }
+    if (command === 'webview_ready') { readyCalls++; return; }
+    if (command === 'sd_session_restored') { restoredCalls++; return; }
+    if (command === 'dismiss_sd_session') { dismissCalls++; return; }
+    if (${verifyRecovery} && /^(run_sd_|prepare_sd_)/.test(command)) { sdCalls++; throw Error('SD operation replayed'); }
+    if (command === 'get_edition') return { edition: ${JSON.stringify(verifyLite ? 'lite' : 'pro')}, development: true, warning: null };
     if (command === 'plugin:app|name') return 'ts-sddirecta';
     if (command === 'plugin:app|version') return '0.1.0';
     if (command === 'check_portable_update') {
@@ -86,15 +119,48 @@ window.__TAURI_INTERNALS__ = {
   }
 };
 window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
-if (${verifyHistory}) window.addEventListener('unhandledrejection', event => {
+window.addEventListener('unhandledrejection', event => {
   document.body.dataset.panelAudit = JSON.stringify([{ error: String(event.reason?.stack || event.reason) }]);
 });
 const delay = ms => new Promise(r => setTimeout(r, ms));
+const currentSourcePath = () => document.querySelector('.open-folder').title.split(String.fromCharCode(10)).pop();
 const render = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 window.addEventListener('load', async () => {
-  await delay(600);
+  await delay(${verifyRecovery ? 600 : 2400});
   const panel = document.querySelector('.text-messages');
   const results = [];
+  if (${verifyRecovery}) {
+    try {
+      const dialog = document.querySelector('.write-dialog');
+      const close = dialog.querySelector('.close-write');
+      const initialBusy = dialog.open && close.disabled;
+      const expectedBusy = !['failed', 'done', 'race'].includes(recoveryCase);
+      if (expectedBusy) {
+        close.click(); await render();
+        if (!dialog.open) throw Error('running dialog could close');
+        listeners.get('sd-session-finished')?.({ payload: finishedSession });
+        await delay(150); await render();
+      }
+      const text = dialog.textContent;
+      const terminalShown = recoveryCase === 'failed' ? text.includes('Simulated worker failure')
+        : recoveryCase === 'prepare' ? text.includes('SD操作は開始していません')
+        : recoveryKind === 'format' ? text.includes('RECOVERED') && text.includes('FAT32')
+        : text.includes('書込完了') || text.includes('読込完了') || text.includes('FF初期化完了');
+      const finished = dialog.open && !close.disabled;
+      close.click(); await render();
+      const audit = { recovery: { case: recoveryCase, lockedCorrectly: initialBusy === expectedBusy,
+        terminalShown, finished, noReplay: sdCalls === 0, restored: restoredCalls > 0,
+        ready: readyCalls > 0, dismissed: dismissCalls === 1 && !dialog.open } };
+      const audits = JSON.parse(sessionStorage.getItem('recovery-audits') || '[]');
+      audits.push(audit);
+      if (recoveryIndex + 1 < recoveryCases.length) {
+        sessionStorage.setItem('recovery-index', String(recoveryIndex + 1));
+        sessionStorage.setItem('recovery-audits', JSON.stringify(audits));
+        location.reload();
+      } else document.body.dataset.panelAudit = JSON.stringify(audits);
+    } catch (error) { document.body.dataset.panelAudit = JSON.stringify([{ error: String(error.stack || error) }]); }
+    return;
+  }
   if (${verifyHistory}) {
     const historyTab = document.getElementById('option-tab-history');
     historyTab.click(); await render();
@@ -130,12 +196,12 @@ window.addEventListener('load', async () => {
       clear.click(); await render();
       dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await render();
       h.clearEscCancelled = !dialog.open && allRows().length === 65;
-      const source = document.querySelector('.copy-path').title;
+      const source = currentSourcePath();
       const files = document.getElementById('option-panel-files').textContent;
       clear.click(); await render();
       dialog.querySelector('.history-clear-confirm').click(); await render();
       h.clearConfirmed = !dialog.open && allRows().length === 1 && table.querySelectorAll('tbody tr').length === 0;
-      h.clearPreservesView = document.querySelector('.copy-path').title === source
+      h.clearPreservesView = currentSourcePath() === source
         && document.getElementById('option-panel-files').textContent === files && historyResolutions.length === 0;
       h.clearFavoritesOnlyDisabled = clear.disabled;
       sessionStorage.setItem('history-clear-audit', JSON.stringify({ results: audit.results,
@@ -182,7 +248,7 @@ window.addEventListener('load', async () => {
       await delay(150); await render();
       h.doubleClickReplay = historyResolutions.length === 1
         && document.getElementById('option-tab-files').getAttribute('aria-selected') === 'true'
-        && document.querySelector('.copy-path').title === originalPaths[0];
+        && currentSourcePath() === originalPaths[0];
       historyTab.click(); await render(); target.focus();
       target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }));
       h.repeatIgnored = historyResolutions.length === 1;
@@ -221,12 +287,12 @@ window.addEventListener('load', async () => {
       protectedDelete.click(); await render();
       h.favoriteDeleteProtected = protectedDelete.disabled && allRows().length === 66
         && localStorage.getItem('sddirecta-drop-history-v1') === protectedSaved;
-      const currentSource = document.querySelector('.copy-path').title;
+      const currentSource = currentSourcePath();
       const currentFiles = document.getElementById('option-panel-files').textContent;
       const resolutionsBeforeDelete = historyResolutions.length;
       [...table.querySelectorAll('.history-delete')].at(-1).click(); await render();
       h.singleDelete = allRows().length === 65 && table.querySelectorAll('tbody tr').length === 64;
-      h.deletePreservesView = document.querySelector('.copy-path').title === currentSource
+      h.deletePreservesView = currentSourcePath() === currentSource
         && document.getElementById('option-panel-files').textContent === currentFiles
         && historyTab.getAttribute('aria-selected') === 'true' && historyResolutions.length === resolutionsBeforeDelete;
       sessionStorage.setItem('history-delete-audit', JSON.stringify({ results: audit.results,
@@ -336,18 +402,18 @@ window.addEventListener('load', async () => {
   const folderList = folderPanel.querySelector('.path-list');
   const folderRows = () => folderList.querySelectorAll('.path-row');
   const initialRows = folderRows().length;
-  const currentPath = folderPanel.querySelector('.copy-path').title;
+  const currentPath = currentSourcePath();
   const rootToggle = folderPanel.querySelector('.folder-toggle');
   rootToggle.click(); await render();
   const collapsed = folderRows().length === 1 && rootToggle.getAttribute('aria-expanded') === 'false';
   rootToggle.click(); await render();
   const expanded = folderRows().length === initialRows && rootToggle.getAttribute('aria-expanded') === 'true';
   const folderAudit = { collapsed, expanded, initialRows,
-    heading: folderPanel.querySelector('h2').textContent,
-    count: folderPanel.querySelector('.file-count').textContent,
-    pathPreserved: folderPanel.querySelector('.copy-path').title === currentPath,
+    heading: document.querySelector('.map-heading').firstChild.textContent.trim(),
+    count: document.querySelector('.map-count').textContent,
+    pathPreserved: currentSourcePath() === currentPath,
     currentVisible: !!folderPanel.querySelector('.path-current[aria-current="location"]') };
-  for (const [width, height] of [[300, 292], [280, 300], [360, 360], [301, 291.5]]) {
+  for (const [width, height] of [[1000, 600], [800, 600], [640, 640], [1001, 599.5]]) {
     const outer = document.querySelector('.panel-outer');
     outer.style.width = width + 'px'; outer.style.height = height + 'px';
     await delay(150);
@@ -428,7 +494,7 @@ window.addEventListener('load', async () => {
     const dialog = document.querySelector('.write-dialog');
     if (dialog.open) dialog.querySelector('.close-write').click();
     await render();
-    const initialLogs = [...document.querySelectorAll('.text-messages p')].map(p => p.textContent);
+    const initialLogs = [...document.querySelectorAll('.text-messages .message-body')].map(p => p.textContent);
     const button = document.querySelector('.sd-write-button');
     const enabled = !button.disabled;
     button.click();
@@ -438,12 +504,12 @@ window.addEventListener('load', async () => {
     await delay(800); await render();
     dialog.querySelector('.close-write').click();
     await render();
-    const logs = [...document.querySelectorAll('.text-messages p')].map(p => p.textContent);
+    const logs = [...document.querySelectorAll('.text-messages .message-body')].map(p => p.textContent);
     const press = '\u300c\u0053\u0044\u66f8\u8fbc\u300d\u30dc\u30bf\u30f3\u62bc\u4e0b';
     const prepare = '\u0053\u0044\u66f8\u8fbc\u306e\u6e96\u5099\u3092\u958b\u59cb\u3057\u307e\u3059';
     results.push({ write: { enabled, busy, pressCount: logs.filter(m => m === press).length,
       historyPreserved: JSON.stringify(logs) === JSON.stringify([...initialLogs, press]),
-      pressFollowsWarning: logs.at(-1) === press && logs.at(-2)?.includes('\u8b66\u544a'),
+      pressFollowsWarning: logs.at(-1) === press && logs.slice(0, -1).some(message => message.includes('\u8b66\u544a')),
       preparationInPopup: dialog.querySelector('.write-log').textContent.includes(prepare),
       closed: !dialog.open, title: dialog.querySelector('h2').textContent } });
   }
@@ -539,6 +605,12 @@ try {
   console.log(JSON.stringify(results, null, 2));
   for (const result of results) {
     assert.equal(result.error, undefined, result.error);
+    if (result.recovery) {
+      for (const key of ['lockedCorrectly', 'terminalShown', 'finished', 'noReplay', 'restored', 'ready', 'dismissed']) {
+        assert.equal(result.recovery[key], true, result.recovery.case + ': ' + key);
+      }
+      continue;
+    }
     if (result.history) {
       const h = result.history;
       assert.deepEqual(h.headings, ['', '日時', '保存先パス', '削除']);
@@ -602,8 +674,8 @@ try {
     assert.ok(result.folderAudit.collapsed && result.folderAudit.expanded && result.folderAudit.pathPreserved
       && result.folderAudit.currentVisible && result.folderHeaderFixed, JSON.stringify(result.folderAudit));
     assert.ok(result.folderAudit.initialRows > 1);
-    assert.equal(result.folderAudit.heading, '書き込み対象');
-    assert.match(result.folderAudit.count, /^\d+ファイル$/);
+    assert.equal(result.folderAudit.heading, 'SD MAP');
+    assert.match(result.folderAudit.count, /^\d+件$/);
     assert.equal(result.parentScroll, 0);
     assert.equal(result.parentOverflow, 'hidden');
     // The menu may wrap after the first frame. A changed viewport must still

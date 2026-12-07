@@ -4537,6 +4537,8 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "tracing",
+ "webview2-com",
+ "windows",
  "windows-sys 0.52.0",
 ]
 

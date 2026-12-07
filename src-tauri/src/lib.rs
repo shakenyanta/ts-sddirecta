@@ -5,6 +5,8 @@ fn greet(name: &str) -> String {
 }
 
 mod diagnostics;
+mod sd_session;
+mod webview_recovery;
 mod receipt;
 mod bm_parameter;
 mod bm_edit;
@@ -42,23 +44,42 @@ use std::sync::{
 };
 
 static WRITE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct SdActivityGuard;
+impl SdActivityGuard {
+    fn acquire() -> Result<Self, String> {
+        if EXIT_WAITING.load(Ordering::SeqCst)
+            || WRITE_RUNNING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err()
+        { return Err("SD処理中または終了処理中です".into()); }
+        Ok(Self)
+    }
+}
+impl Drop for SdActivityGuard {
+    fn drop(&mut self) { WRITE_RUNNING.store(false, Ordering::SeqCst); }
+}
 static EXIT_WAITING: AtomicBool = AtomicBool::new(false);
 static EXIT_READY: AtomicBool = AtomicBool::new(false);
 static WRITE_PLAN: Mutex<Option<sd_batch::Plan>> = Mutex::new(None);
 static FORMAT_PLAN: Mutex<Option<sd_format::Plan>> = Mutex::new(None);
 
 #[tauri::command]
-async fn prepare_sd_format(drive: String, run_id: String) -> Result<sd_format::Plan, String> {
+async fn prepare_sd_format(drive: String, run_id: String, app: tauri::AppHandle) -> Result<sd_format::Plan, String> {
     if EXIT_WAITING.load(Ordering::SeqCst)
         || WRITE_RUNNING.load(Ordering::SeqCst)
         || sd_worker::is_busy()
     {
         return Err("SD処理中または終了処理中です".into());
     }
-    let plan: sd_format::Plan =
-        sd_worker::invoke(sd_worker::Operation::FormatPrepare { drive, run_id }).await?;
-    *FORMAT_PLAN.lock().map_err(|e| e.to_string())? = Some(plan.clone());
-    Ok(plan)
+    let _guard = SdActivityGuard::acquire()?;
+    let mut session = sd_session::Session::start(&app, "format", &run_id, true);
+    let result = async {
+        let plan: sd_format::Plan =
+            sd_worker::invoke(sd_worker::Operation::FormatPrepare { drive, run_id }).await?;
+        *FORMAT_PLAN.lock().map_err(|e| e.to_string())? = Some(plan.clone());
+        Ok(plan)
+    }.await;
+    session.finish(&result);
+    result
 }
 
 #[tauri::command]
@@ -78,33 +99,26 @@ async fn run_sd_format(
     app: tauri::AppHandle,
 ) -> Result<sd_format::ResultInfo, String> {
     sd_format::validate_label(&label)?;
-    if EXIT_WAITING.load(Ordering::SeqCst)
-        || WRITE_RUNNING
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-    {
-        return Err("SD処理中または終了処理中です".into());
-    }
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            WRITE_RUNNING.store(false, Ordering::SeqCst);
-        }
-    }
-    let _guard = Guard;
-    let plan = {
-        let mut pending = FORMAT_PLAN.lock().map_err(|e| e.to_string())?;
-        if pending.as_ref().is_none_or(|plan| plan.run_id != run_id) {
-            return Err("フォーマット内容を再確認してください".into());
-        }
-        pending.take().unwrap()
-    };
-    let label = if plan.file_system == "exFAT" {
-        label.trim().to_owned()
-    } else {
-        label.trim().to_ascii_uppercase()
-    };
-    sd_worker::format(plan, label, simple_test, app).await
+    let _guard = SdActivityGuard::acquire()?;
+    let mut session = sd_session::Session::start(&app, "format", &run_id, false);
+    session.set_format_test(simple_test);
+    let result = async {
+        let plan = {
+            let mut pending = FORMAT_PLAN.lock().map_err(|e| e.to_string())?;
+            if pending.as_ref().is_none_or(|plan| plan.run_id != run_id) {
+                return Err("フォーマット内容を再確認してください".into());
+            }
+            pending.take().unwrap()
+        };
+        let label = if plan.file_system == "exFAT" {
+            label.trim().to_owned()
+        } else {
+            label.trim().to_ascii_uppercase()
+        };
+        sd_worker::format(plan, label, simple_test, app).await
+    }.await;
+    session.finish(&result);
+    result
 }
 
 #[tauri::command]
@@ -420,19 +434,24 @@ async fn prepare_sd_write(
     if WRITE_RUNNING.load(Ordering::SeqCst) || sd_worker::is_busy() {
         return Err("SD処理中です".into());
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        diagnostics::path().map_err(|e| format!("診断ログを作成できません: {e}"))?;
-        let run = diagnostics::Run::start_segment(&run_id, "prepare");
-        let _monitor = run.monitor(move |status| {
-            use tauri::Emitter;
-            let _ = app.emit("sd-operation", status);
-        });
-        let plan = sd_batch::prepare(&directory, &drive, &run_id)?;
-        *WRITE_PLAN.lock().map_err(|e| e.to_string())? = Some(plan.clone());
-        Ok(plan)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let _guard = SdActivityGuard::acquire()?;
+    let mut session = sd_session::Session::start(&app, "write", &run_id, true);
+    let result = async {
+        tauri::async_runtime::spawn_blocking(move || {
+            diagnostics::path().map_err(|e| format!("診断ログを作成できません: {e}"))?;
+            let run = diagnostics::Run::start_segment(&run_id, "prepare");
+            let _monitor = run.monitor(move |status| {
+                sd_session::operation(&app, status);
+            });
+            let plan = sd_batch::prepare(&directory, &drive, &run_id)?;
+            *WRITE_PLAN.lock().map_err(|e| e.to_string())? = Some(plan.clone());
+            Ok(plan)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }.await;
+    session.finish(&result);
+    result
 }
 
 #[tauri::command]
@@ -446,52 +465,41 @@ fn discard_sd_write(run_id: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn run_sd_write(run_id: String, app: tauri::AppHandle) -> Result<sd_batch::Progress, String> {
-    if EXIT_WAITING.load(Ordering::SeqCst) {
-        return Err("アプリの終了処理中です".into());
-    }
-    if WRITE_RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("SD処理中です".into());
-    }
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            WRITE_RUNNING.store(false, Ordering::SeqCst);
-        }
-    }
-    let _guard = Guard;
-    let plan = {
-        let mut pending = WRITE_PLAN.lock().map_err(|e| e.to_string())?;
-        if pending.as_ref().is_none_or(|p| p.run_id != run_id) {
-            return Err("書込内容を再確認してください".into());
-        }
-        pending.take().unwrap()
-    };
-    let prepare_app = app.clone();
-    let checked =
-        tauri::async_runtime::spawn_blocking(move || -> Result<sd_batch::Plan, String> {
-            let run = diagnostics::Run::start_segment(&plan.run_id, "revalidate");
-            let _monitor = run.monitor(move |status| {
-                use tauri::Emitter;
-                let _ = prepare_app.emit("sd-operation", status);
-            });
-            let current = sd_batch::prepare(&plan.source, &plan.drive, &plan.run_id)?;
-            if current != plan {
-                return Err(
-                    "確認後にCSV・ファイル・SDが変更されました。書込内容を再確認してください"
-                        .into(),
-                );
+    let _guard = SdActivityGuard::acquire()?;
+    let mut session = sd_session::Session::start(&app, "write", &run_id, false);
+    let result = async {
+        let plan = {
+            let mut pending = WRITE_PLAN.lock().map_err(|e| e.to_string())?;
+            if pending.as_ref().is_none_or(|p| p.run_id != run_id) {
+                return Err("書込内容を再確認してください".into());
             }
-            if plan.entries.is_empty() {
-                return Err("書込対象なし".into());
-            }
-            Ok(plan)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-    sd_worker::write_batch(checked, app).await
+            pending.take().unwrap()
+        };
+        let prepare_app = app.clone();
+        let checked =
+            tauri::async_runtime::spawn_blocking(move || -> Result<sd_batch::Plan, String> {
+                let run = diagnostics::Run::start_segment(&plan.run_id, "revalidate");
+                let _monitor = run.monitor(move |status| {
+                    sd_session::operation(&prepare_app, status);
+                });
+                let current = sd_batch::prepare(&plan.source, &plan.drive, &plan.run_id)?;
+                if current != plan {
+                    return Err(
+                        "確認後にCSV・ファイル・SDが変更されました。書込内容を再確認してください"
+                            .into(),
+                    );
+                }
+                if plan.entries.is_empty() {
+                    return Err("書込対象なし".into());
+                }
+                Ok(plan)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        sd_worker::write_batch(checked, app).await
+    }.await;
+    session.finish(&result);
+    result
 }
 
 #[tauri::command]
@@ -501,35 +509,24 @@ async fn run_sd_read(
     run_id: String,
     app: tauri::AppHandle,
 ) -> Result<sd_batch::Progress, String> {
-    if EXIT_WAITING.load(Ordering::SeqCst) {
-        return Err("アプリの終了処理中です".into());
-    }
-    if WRITE_RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("SD処理中です".into());
-    }
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            WRITE_RUNNING.store(false, Ordering::SeqCst);
-        }
-    }
-    let _guard = Guard;
-    let prepare_app = app.clone();
-    let plan = tauri::async_runtime::spawn_blocking(move || {
-        diagnostics::path()?;
-        let run = diagnostics::Run::start_segment(&run_id, "read_prepare");
-        let _monitor = run.monitor(move |status| {
-            use tauri::Emitter;
-            let _ = prepare_app.emit("sd-operation", status);
-        });
-        sd_read_batch::prepare(&directory, &drive, &run_id)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    sd_worker::read_batch(plan, app).await
+    let _guard = SdActivityGuard::acquire()?;
+    let mut session = sd_session::Session::start(&app, "read", &run_id, false);
+    let result = async {
+        let prepare_app = app.clone();
+        let plan = tauri::async_runtime::spawn_blocking(move || {
+            diagnostics::path()?;
+            let run = diagnostics::Run::start_segment(&run_id, "read_prepare");
+            let _monitor = run.monitor(move |status| {
+                sd_session::operation(&prepare_app, status);
+            });
+            sd_read_batch::prepare(&directory, &drive, &run_id)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        sd_worker::read_batch(plan, app).await
+    }.await;
+    session.finish(&result);
+    result
 }
 
 #[tauri::command]
@@ -551,35 +548,24 @@ async fn run_sd_ff_initialize(
     run_id: String,
     app: tauri::AppHandle,
 ) -> Result<sd_batch::Progress, String> {
-    if EXIT_WAITING.load(Ordering::SeqCst) {
-        return Err("アプリの終了処理中です".into());
-    }
-    if WRITE_RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("SD処理中です".into());
-    }
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            WRITE_RUNNING.store(false, Ordering::SeqCst);
-        }
-    }
-    let _guard = Guard;
-    let prepare_app = app.clone();
-    let plan = tauri::async_runtime::spawn_blocking(move || {
-        diagnostics::path()?;
-        let run = diagnostics::Run::start_segment(&run_id, "ff_prepare");
-        let _monitor = run.monitor(move |status| {
-            use tauri::Emitter;
-            let _ = prepare_app.emit("sd-operation", status);
-        });
-        sd_ff_batch::prepare(&directory, &drive, &run_id)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    sd_worker::ff_batch(plan, app).await
+    let _guard = SdActivityGuard::acquire()?;
+    let mut session = sd_session::Session::start(&app, "ff", &run_id, false);
+    let result = async {
+        let prepare_app = app.clone();
+        let plan = tauri::async_runtime::spawn_blocking(move || {
+            diagnostics::path()?;
+            let run = diagnostics::Run::start_segment(&run_id, "ff_prepare");
+            let _monitor = run.monitor(move |status| {
+                sd_session::operation(&prepare_app, status);
+            });
+            sd_ff_batch::prepare(&directory, &drive, &run_id)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        sd_worker::ff_batch(plan, app).await
+    }.await;
+    session.finish(&result);
+    result
 }
 
 use sd_detection::DriveInfo;
@@ -806,7 +792,11 @@ pub fn run() {
     tauri::Builder::default()
         .setup(move |app| {
             use tauri::Manager;
+            if let Err(error) = diagnostics::path() { eprintln!("diagnostic log initialization failed: {error}"); }
+            diagnostics::record("INFO", &format!("application_started version={} edition={} development={}", app.package_info().version, edition.label(), cfg!(debug_assertions)));
+            if let Err(error) = webview_recovery::init(app.handle()) { diagnostics::record("ERROR", &format!("native recovery host initialization failed: {error}")); }
             if let Some(window) = app.get_webview_window("main") {
+                webview_recovery::install(&window);
                 window.set_title(&format!("{} {}", app.package_info().name, edition.label()))?;
                 if edition.edition == edition::Edition::Pro {
                     window.set_size(tauri::LogicalSize::new(1000.0, 600.0))?;
@@ -822,8 +812,18 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_page_load(|view, _| {
+            use tauri::Manager;
+            if let Some(window) = view.app_handle().get_webview_window(view.label()) {
+                webview_recovery::install(&window);
+            }
+        })
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
+            webview_recovery::webview_ready,
+            webview_recovery::sd_session_restored,
+            sd_session::get_sd_session,
+            sd_session::dismiss_sd_session,
             read_im_preview,
             greet,
             get_edition,
@@ -866,12 +866,18 @@ pub fn run() {
             sd_verify_fill
         ])
         .on_window_event(|window, event| {
-            // Closing an analysis window must never initiate the main SD worker shutdown.
-            if window.label() != "main" {
-                return;
+            let recreating = webview_recovery::is_recreating(window.label());
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                webview_recovery::destroyed(window.label());
             }
+            // Replacing a view must never initiate SD worker shutdown or close children.
+            if recreating && matches!(event, tauri::WindowEvent::Destroyed) { return; }
+            if window.label() != "main" && window.label() != webview_recovery::HOST { return; }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 use tauri::Manager;
+                if window.label() == "main" {
+                    if let Some(host) = window.app_handle().get_window(webview_recovery::HOST) { let _ = host.destroy(); }
+                }
                 for (label, child) in window.app_handle().webview_windows() {
                     if label.starts_with("daily-report-") || label.starts_with("receipt-") || label.starts_with("bm-parameter-") {
                         let _ = child.destroy();
@@ -886,6 +892,7 @@ pub fn run() {
                 api.prevent_close();
                 if WRITE_RUNNING.load(Ordering::SeqCst) || sd_worker::is_busy() {
                     let _ = window.emit("sd-close-blocked", ());
+                    webview_recovery::notify_close_blocked(window.label());
                 } else if EXIT_WAITING
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
