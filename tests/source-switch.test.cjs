@@ -615,6 +615,51 @@ test('folder click lists immediate children, preserves open branches, and update
   assert.deepEqual(ui.visibleFolders.value.map(({ node }) => node.name), ['C:\\', 'new', 'input']);
 });
 
+test('arrow expansion refreshes only immediate folders in both editions and preserves cached rows on failure', async () => {
+  for (const pro of [true, false]) {
+    const calls = [];
+    let names = ['child', 'removed'], fail = false;
+    const ui = view(backend({ list_child_folders: ({ directory }) => {
+      calls.push(directory);
+      if (fail) throw new Error('access denied');
+      return directory === 'C:\\parent' ? names : ['nested'];
+    } }), performance, Date, undefined, pro);
+    await ui.initializeSource(['C:\\parent']);
+    await ui.selectFolder('C:\\parent');
+    await ui.toggleFolder('C:\\parent\\child');
+    const child = ui.folderNodes.value.get('C:\\parent\\child');
+    const grid = ui.writeFiles.value;
+    calls.length = 0;
+    await ui.toggleFolder('C:\\parent');
+    assert.deepEqual(calls, []);
+    names = ['child', 'added'];
+    await ui.toggleFolder('C:\\parent');
+    assert.deepEqual(calls, ['C:\\parent']);
+    assert.deepEqual(ui.folderNodes.value.get('C:\\parent').children,
+      ['C:\\parent\\child', 'C:\\parent\\added']);
+    assert.equal(ui.folderNodes.value.has('C:\\parent\\removed'), false);
+    assert.equal(ui.folderNodes.value.get('C:\\parent\\child'), child);
+    assert.equal(child.expanded, true);
+    assert.ok(ui.visibleFolders.value.some(({ node }) => node.name === 'nested'));
+    assert.equal(ui.selectedFolder.value, 'C:\\parent');
+    assert.deepEqual(ui.writeFiles.value, grid);
+    fail = true;
+    await ui.toggleFolder('C:\\parent');
+    await ui.toggleFolder('C:\\parent');
+    assert.deepEqual(ui.folderNodes.value.get('C:\\parent').children,
+      ['C:\\parent\\child', 'C:\\parent\\added']);
+    assert.ok(ui.messages.value.some(m => m.warning && /access denied/.test(m.text)));
+    fail = false;
+    names = [];
+    await ui.toggleFolder('C:\\parent');
+    await ui.toggleFolder('C:\\parent');
+    assert.deepEqual(ui.folderNodes.value.get('C:\\parent').children, []);
+    assert.equal(ui.folderNodes.value.has('C:\\parent\\child\\nested'), false);
+    assert.deepEqual(calls, ['C:\\parent', 'C:\\parent', 'C:\\parent']);
+    ui.unmount();
+  }
+});
+
 test('folder list failure permits retry and does not prevent grid reload; stale results are ignored', async () => {
   let fail = true, release;
   const ui = view(backend({ list_child_folders: () => {
@@ -1151,9 +1196,9 @@ test('grid renders escaped descriptions, tooltips and more than 23 matching file
   assert.match(html, /title="260122_00 ABCD"/);
   assert.match(html.replace(/<!--[\s\S]*?-->/g, ''), />260122_00 ABCD<\/td>/);
   assert.match(html.replace(/<!--[\s\S]*?-->/g, ''), />日本語 &lt;説明&gt;<\/td>/);
-  assert.match(html, /title="FILE-23\.001 2026\/11\/18 10:30:00"/);
+  assert.match(html, /title="FILE-23\.001\nサイズ: 1.21KB\n更新日時: 2026\/11\/18 10:30:00"/);
   assert.match(lastRow, /title="00000000,000001FF 1.21KB \[CSV: 512バイト\]">日本語 &lt;説明&gt;/);
-  assert.match(html, /title="FILE-0\.001"/);
+  assert.match(html, /title="FILE-0\.001\nサイズ: 0バイト"/);
   assert.match(html, /title="0バイト"/);
   assert.match(html, /title="FILE-1\.001"/);
   assert.match(html, /title="512バイト"/);
@@ -1293,6 +1338,7 @@ function backend(overrides = {}) {
       case 'get_executable_directory': return 'C:\\app';
       case 'resolve_drop_directory': return args.paths[0];
       case 'list_child_folders': return [];
+      case 'list_directory_files': return [];
       case 'list_file_icons': return {};
       case 'check_startup_csv': return true;
       case 'read_startup_csv': return { contents: csv, source_folder: 'EXEフォルダ' };
@@ -1474,22 +1520,64 @@ test('unfiltered registered folders display direct files independently of TS mat
   await ui.mount();
   const rule = ui.historyPathRules.value.find(rule => rule.label === '共有');
   await ui.selectRegisteredFolder(rule.folder);
-  assert.equal(ui.activeOptionTab.value, 'file-info');
-  assert.deepEqual(calls[0], { directory: rule.folder });
+  assert.equal(ui.activeOptionTab.value, 'files');
+  assert.deepEqual(calls.at(-1), { directory: rule.folder });
   assert.equal(ui.displayedDirectory.value, rule.folder + '\\input');
   assert.deepEqual(ui.generalFiles.value.map(file => file.filename), ['readme.txt', 'no-extension']);
   assert.equal(ui.generalFiles.value[0].size, 12);
   assert.equal(ui.generalFiles.value[1].modifiedAt, null);
   assert.deepEqual(ui.writeFiles.value.map(file => file.filename), ['FILE-AA.001']);
   await ui.openGridFile('readme.txt', false, true);
-  assert.deepEqual(calls[1], { directory: rule.folder, filename: 'readme.txt' });
+  assert.deepEqual(calls.at(-1), { directory: rule.folder, filename: 'readme.txt' });
   await ui.openGridFile('not-listed.txt', false, true);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.filter(call => call.filename).length, 1);
   const fixed = ui.historyPathRules.value[0];
   await ui.selectRegisteredFolder(fixed.folder);
   assert.equal(ui.activeOptionTab.value, 'files');
-  assert.deepEqual(ui.generalFiles.value, []);
+  assert.deepEqual(ui.generalFiles.value.map(file => file.filename), ['readme.txt', 'no-extension']);
   ui.unmount();
+});
+
+test('merged listing excludes displayed TS files only in the same directory and always lists the selected root', async () => {
+  let fromInput = false;
+  const directories = [];
+  const ui = view(backend({
+    find_dictionary_files: () => ({ files: ['FILE-AA.001'], from_input: fromInput }),
+    list_directory_files: ({ directory }) => {
+      directories.push(directory);
+      return ['file-aa.001', 'notes.txt'].map(filename => ({ filename, metadata: { size: 0, modified_at: null } }));
+    },
+  }));
+  await ui.mount();
+  assert.deepEqual(ui.generalFiles.value.map(file => file.filename), ['notes.txt']);
+  fromInput = true;
+  await ui.initializeSource(undefined, 'D:\\selected');
+  assert.equal(ui.displayedDirectory.value, 'D:\\selected\\input');
+  assert.deepEqual(ui.generalFiles.value.map(file => file.filename), ['file-aa.001', 'notes.txt']);
+  assert.deepEqual(directories, ['C:\\app', 'D:\\selected']);
+  ui.unmount();
+});
+
+test('merged grid renders other files below TS rows with metadata only in filename tooltips', async () => {
+  const { parse, compileScript } = require('@vue/compiler-sfc');
+  const { createSSRApp } = require('vue');
+  const { renderToString } = require('@vue/server-renderer');
+  const { descriptor } = parse(readFileSync('src/components/OptionGrid.vue', 'utf8'));
+  const script = compileScript(descriptor, { id: 'merged-grid-test', inlineTemplate: true });
+  const exports = {};
+  new Function('require', 'exports', transpile(script.content))(name => name === '../utils/gridColumnResize'
+    ? utility('src/utils/gridColumnResize.ts') : name === '../utils/fileTimestamp' ? utility('src/utils/fileTimestamp.ts') : require(name), exports);
+  const html = (await renderToString(createSSRApp(exports.default, {
+    directory: 'C:\\selected', files: [{ filename: 'FILE-AA.001', description: 'TS', individualInfo: '' }],
+    otherFiles: [{ filename: 'notes.txt', description: '', individualInfo: '', size: 1024,
+      modifiedAt: new Date(2026, 10, 18, 10, 30, 0).getTime() }],
+  }))).replace(/<!--[\s\S]*?-->/g, '');
+  assert.ok(html.indexOf('FILE-AA.001') < html.indexOf('その他のファイル'));
+  assert.ok(html.indexOf('その他のファイル') < html.indexOf('notes.txt'));
+  assert.match(html, /title="notes\.txt\nサイズ: 1KB\n更新日時: 2026\/11\/18 10:30:00"/);
+  const lastRow = html.match(/<tr[^>]*>[^]*?<\/tr>/g).at(-1);
+  assert.deepEqual([...lastRow.matchAll(/<td\b[^>]*>([^]*?)<\/td>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim()), ['', 'notes.txt', '']);
+  assert.doesNotMatch(html, /<span>(サイズ|更新日時)<\/span>/);
 });
 
 test('general file listing handles errors, empty directories, reloads and stale replies', async () => {
@@ -1500,19 +1588,19 @@ test('general file listing handles errors, empty directories, reloads and stale 
     return new Promise(done => { resolve = done; });
   } }));
   await ui.mount();
-  await ui.selectOptionTab('file-info');
+  await ui.selectOptionTab('files');
   assert.match(ui.directoryFilesError.value, /access denied/);
   assert.equal(ui.directoryFilesLoading.value, false);
   assert.deepEqual(ui.generalFiles.value, []);
   fail = false;
   const pending = ui.refreshDirectoryFiles();
   assert.equal(ui.directoryFilesLoading.value, true);
-  ui.activeOptionTab.value = 'files';
+  ui.activeOptionTab.value = 'history';
   await ui.initializeSource(undefined, 'D:\\new');
   resolve([{ filename: 'stale.txt', metadata: { size: 1, modified_at: null } }]);
   await pending;
   assert.deepEqual(ui.generalFiles.value, []);
-  const empty = ui.selectOptionTab('file-info');
+  const empty = ui.selectOptionTab('files');
   resolve([]);
   await empty;
   assert.equal(ui.directoryFilesError.value, '');
@@ -1526,10 +1614,11 @@ test('general file listing does not execute for lite, busy or disposed views', a
   const makeView = optionPanel => view(backend({ list_directory_files: () => { calls++; return []; } }), performance, Date, undefined, optionPanel);
   const lite = makeView(false);
   await lite.mount();
-  await lite.selectOptionTab('file-info');
+  await lite.selectOptionTab('files');
   lite.unmount();
   const pro = makeView(true);
   await pro.mount();
+  calls = 0;
   for (const state of [pro.initializing, pro.writing, pro.closing]) {
     state.value = true;
     await pro.refreshDirectoryFiles();
@@ -1553,7 +1642,6 @@ test('file icons load after the listing in bounded batches and do not replace fi
     },
   }));
   await ui.mount();
-  await ui.selectOptionTab('file-info');
   assert.equal(ui.directoryFilesLoading.value, false);
   assert.equal(ui.generalFiles.value.length, 65);
   assert.equal(ui.generalFiles.value[0].icon, undefined);
@@ -1602,7 +1690,7 @@ test('TS icon replies are discarded after folder changes and lite does not reque
   lite.unmount();
 });
 
-test('both tabs reuse cached icons and retrieve changed metadata again', async () => {
+test('merged lists reuse cached icons and retrieve changed metadata again', async () => {
   let calls = 0;
   let size = 512;
   let modified = 2000;
@@ -1616,21 +1704,22 @@ test('both tabs reuse cached icons and retrieve changed metadata again', async (
   await ui.mount();
   await until(() => !!ui.optionFiles.value[0]?.icon);
   assert.equal(calls, 1);
-  await ui.selectOptionTab('file-info');
-  assert.equal(ui.generalFiles.value[0].icon, 'data:image/png;base64,1');
-  await ui.selectOptionTab('file-info');
+  await ui.selectOptionTab('files');
+  assert.deepEqual(ui.generalFiles.value, []);
+  await ui.selectOptionTab('files');
   await ui.initializeSource(undefined, 'C:\\app');
   assert.equal(calls, 1);
   assert.equal(ui.optionFiles.value[0].icon, 'data:image/png;base64,1');
   size = 1024;
   await ui.refreshMatchedFiles();
   await until(() => ui.optionFiles.value[0]?.icon === 'data:image/png;base64,2');
-  await ui.selectOptionTab('file-info');
-  assert.equal(ui.generalFiles.value[0].icon, 'data:image/png;base64,2');
+  await ui.selectOptionTab('files');
+  assert.deepEqual(ui.generalFiles.value, []);
   assert.equal(calls, 2);
   modified = 3000;
-  await ui.selectOptionTab('file-info');
-  await until(() => ui.generalFiles.value[0]?.icon === 'data:image/png;base64,3');
+  await ui.selectOptionTab('files');
+  await ui.refreshMatchedFiles();
+  await until(() => ui.optionFiles.value[0]?.icon === 'data:image/png;base64,3');
   assert.equal(calls, 3);
   ui.unmount();
 });
@@ -1647,12 +1736,12 @@ test('late icon replies cannot update a newly selected folder and icon errors pr
     },
   }));
   await ui.mount();
-  await ui.selectOptionTab('file-info');
+  await ui.selectOptionTab('files');
   const oldReply = finishIcons;
   ui.activeOptionTab.value = 'files';
   await ui.initializeSource(undefined, 'D:\\new');
   fail = true;
-  await ui.selectOptionTab('file-info');
+  await ui.selectOptionTab('files');
   oldReply({ 'same.exe': 'data:image/png;base64,stale' });
   await until(() => panelContents(ui).some(line => line.warning && line.text.includes('icon unavailable')));
   assert.equal(ui.generalFiles.value.length, 1);
@@ -2651,7 +2740,7 @@ test('F5 reloads CSV and matches in the selected source without a polling timer 
   assert.deepEqual(ui.sdAddressRange.value, { startAddress: '0x00000000', endAddress: '0x00000001' });
   assert.deepEqual(ui.matchedFiles.value, ['NEW.001']);
   assert.equal(ui.canSdWrite.value, true);
-  assert.deepEqual(calls.slice(before).map(([command]) => command), ['check_startup_csv', 'read_startup_csv', 'find_dictionary_files', 'list_file_icons']);
+  assert.deepEqual(calls.slice(before).map(([command]) => command), ['check_startup_csv', 'read_startup_csv', 'find_dictionary_files', 'list_file_icons', 'list_directory_files']);
   for (const [command, args] of calls.slice(before)) assert.equal(args.directory, command === 'list_file_icons' ? 'C:\\selected\\input' : 'C:\\selected');
   ui.unmount();
   assert.equal(ui.key('F5'), false);
@@ -2937,7 +3026,7 @@ test('startup waits for edition resolution before restoring the selected tab', a
     assert.equal(ui.activeOptionTab.value, 'files');
     resolveEdition();
     await mounted;
-    assert.equal(ui.activeOptionTab.value, pro ? 'file-info' : 'files');
+    assert.equal(ui.activeOptionTab.value, 'files');
     assert.equal(storage.getItem('sddirecta-option-tab-v1'), 'file-info');
     ui.unmount();
   }
@@ -2945,7 +3034,7 @@ test('startup waits for edition resolution before restoring the selected tab', a
 
 test('selected option tab survives restart and reloads file listings on startup', async () => {
   const key = 'sddirecta-option-tab-v1';
-  for (const tab of ['files', 'file-info', 'history', 'output']) {
+  for (const tab of ['files', 'history', 'output']) {
     const storage = historyStorage();
     const invoke = backend({ list_directory_files: () => [], find_output_files: () => ({ files: [], warning_files: [] }) });
     const first = view(invoke, performance, Date, storage);

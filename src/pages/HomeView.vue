@@ -28,7 +28,6 @@ const sdHeightRatio = ref(4 / 7);
 const baseWidthRatio = ref(1 / 3);
 const optionTabs = [
     { id: 'files', label: 'TSファイル情報' },
-    { id: 'file-info', label: 'ファイル情報' },
     { id: 'history', label: '履歴' },
     { id: 'output', label: 'output' },
 ] as const;
@@ -76,8 +75,7 @@ function displayHistoryPath(path: string) {
 
 async function selectRegisteredFolder(folder: string) {
 	if (disposed || historyBusy.value) return;
-	const rule = historyPathRules.value.find(rule => rule.folder === folder);
-	setOptionTab(rule && rule.filter !== 'ts' ? 'file-info' : 'files');
+	setOptionTab('files');
 	await initializeSource([folder], undefined, false, 'registered');
 }
 
@@ -382,11 +380,14 @@ const directoryFileIcons = ref(new Map<string, string>());
 const directoryFilesLoading = ref(false);
 const directoryFilesError = ref('');
 let directoryFilesRequest = 0;
-const generalFiles = computed(() => directoryFiles.value.map(file => ({
-    filename: file.filename, description: '', individualInfo: '',
-    size: file.metadata.size, modifiedAt: file.metadata.modified_at,
-    icon: directoryFileIcons.value.get(file.filename),
-})));
+const generalFiles = computed(() => {
+    const tsNames = new Set(useInputDirectory.value ? [] : writeFiles.value.map(file => file.filename.toLowerCase()));
+    return directoryFiles.value.filter(file => !tsNames.has(file.filename.toLowerCase())).map(file => ({
+        filename: file.filename, description: '', individualInfo: '',
+        size: file.metadata.size, modifiedAt: file.metadata.modified_at,
+        icon: directoryFileIcons.value.get(file.filename),
+    }));
+});
 const outputFiles = computed(() => {
     const result = outputResult.value;
     if (!result) return [];
@@ -406,7 +407,7 @@ const outputFiles = computed(() => {
 async function selectOptionTab(id: typeof optionTabs[number]['id']) {
     setOptionTab(id);
     if (id === 'output') await refreshOutputFiles();
-    if (id === 'file-info') await refreshDirectoryFiles();
+    if (id === 'files') await refreshDirectoryFiles();
 }
 
 async function refreshDirectoryFiles() {
@@ -647,10 +648,10 @@ function removeCachedFolderBranch(path: string) {
 	}
 }
 
-async function loadChildFolders(path: string) {
+async function loadChildFolders(path: string, refresh = false) {
 	const nodes = folderNodes.value;
 	const node = nodes.get(path);
-	if (!node || node.loaded || node.loading) return;
+	if (!node || node.loading || (node.loaded && !refresh)) return;
 	node.loading = true;
 	try {
 		const names = await invoke<string[]>('list_child_folders', { directory: path });
@@ -683,7 +684,7 @@ async function toggleFolder(path: string) {
 	const node = folderNodes.value.get(path);
 	if (!node || closing.value || restoringFolders) return;
 	node.expanded = !node.expanded;
-	if (node.expanded) await loadChildFolders(path);
+	if (node.expanded) await loadChildFolders(path, true);
 	scheduleFolderSave();
 }
 
@@ -691,7 +692,7 @@ async function selectFolder(path: string) {
 	if (initializing.value || writing.value || closing.value || disposed) return;
 	const node = folderNodes.value.get(path);
 	if (!node) return;
-	if (activeOptionTab.value !== 'file-info') setOptionTab('files');
+	setOptionTab('files');
 	node.expanded = true;
 	const children = loadChildFolders(path);
 	if (path === selectedFolder.value) { await children; return; }
@@ -915,7 +916,7 @@ async function initializeSource(paths?: string[], refreshDirectory?: string, pre
 			checkingSourceAccess.value = false;
 			if (!preserveTree && displayedDirectory.value) resetFolderTree(displayedDirectory.value);
 			initializing.value = false;
-			if (!pathError.value && activeOptionTab.value === 'file-info') await refreshDirectoryFiles();
+			if (!pathError.value && activeOptionTab.value === 'files') await refreshDirectoryFiles();
 			if (!pathError.value && activeOptionTab.value === 'output') await refreshOutputFiles();
 			if (!preserveTree) {
 				await nextTick();
@@ -1691,14 +1692,8 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 				</div>
 				<div v-show="activeOptionTab === 'files'" id="option-panel-files" class="option-tab-panel"
 					role="tabpanel" aria-labelledby="option-tab-files" tabindex="0">
-					<OptionGrid :directory="displayedDirectory" :files="optionFiles" :disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-bm-parameter="openBmParameter()" @open-file="openGridFile" />
-				</div>
-				<div v-show="activeOptionTab === 'file-info'" id="option-panel-file-info" class="option-tab-panel"
-					role="tabpanel" aria-labelledby="option-tab-file-info" tabindex="0" :aria-busy="directoryFilesLoading">
-					<p v-if="directoryFilesLoading" class="output-status" role="status">ファイルを読み込んでいます…</p>
-					<p v-else-if="directoryFilesError" class="output-status" role="alert">{{ directoryFilesError }}</p>
-					<p v-else-if="!generalFiles.length" class="output-status" role="status">ファイルがありません。</p>
-					<OptionGrid variant="general" :directory="sourceDirectory" :files="generalFiles" :disabled="historyBusy || directoryFilesLoading" @open-file="openGridFile($event, false, true)" />
+					<OptionGrid :directory="displayedDirectory" :files="optionFiles" :other-files="generalFiles" :other-files-loading="directoryFilesLoading" :other-files-error="directoryFilesError"
+						:disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-bm-parameter="openBmParameter()" @open-file="openGridFile" @open-other-file="openGridFile($event, false, true)" />
 				</div>
                 <div v-show="activeOptionTab === 'output'" id="option-panel-output" class="option-tab-panel output-panel"
                     role="tabpanel" aria-labelledby="option-tab-output" tabindex="0" :aria-busy="outputLoading">

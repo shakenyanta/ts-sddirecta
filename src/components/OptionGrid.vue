@@ -4,13 +4,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { formatFileTimestamp } from '../utils/fileTimestamp';
 import { useGridColumnResize } from '../utils/gridColumnResize';
 
-const props = defineProps<{ files: {
+interface GridFile {
     filename: string; description: string; individualInfo: string; modifiedAt?: number | null; size?: number | null; csvSize?: number;
     startAddress?: string; endAddress?: string;
     updateNo?: string; updateVer?: string; condition?: string; carType?: string;
     icon?: string;
-}[]; directory: string; disabled?: boolean; variant?: 'files' | 'output' | 'general' }>();
-const emit = defineEmits<{ openReceipt: []; openBmParameter: []; openFile: [filename: string]; analyzeDailyReport: [filename: string] }>();
+}
+const props = defineProps<{ files: GridFile[]; otherFiles?: GridFile[]; otherFilesLoading?: boolean; otherFilesError?: string;
+    directory: string; disabled?: boolean; variant?: 'files' | 'output' }>();
+const emit = defineEmits<{ openReceipt: []; openBmParameter: []; openFile: [filename: string]; openOtherFile: [filename: string]; analyzeDailyReport: [filename: string] }>();
 
 function formatFileSize(bytes: number): string {
     const units = ['バイト', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
@@ -21,6 +23,11 @@ function formatFileSize(bytes: number): string {
         unit++;
     }
     return `${value.toLocaleString('ja-JP', { maximumFractionDigits: 2 })}${units[unit]}`;
+}
+
+function filenameTooltip(file: GridFile): string {
+    return [file.filename, file.size == null ? '' : `サイズ: ${formatFileSize(file.size)}`,
+        file.modifiedAt == null ? '' : `更新日時: ${formatFileTimestamp(file.modifiedAt)}`].filter(Boolean).join('\n');
 }
 
 function descriptionTooltip(file: typeof props.files[number]): string | undefined {
@@ -39,6 +46,7 @@ const selectedRow = ref<number | null>(null);
 watch(() => props.variant !== 'output' ? props.files.map(file => file.filename).join('\0') : props.files,
     () => { selectedRow.value = null; });
 watch(() => props.directory, () => { selectedRow.value = null; });
+watch(() => props.otherFiles?.map(file => file.filename).join('\0'), () => { selectedRow.value = null; });
 
 const imPreview = ref<{ x: number; y: number; error: string } | null>(null);
 const imCanvas = ref<HTMLCanvasElement | null>(null);
@@ -103,7 +111,7 @@ onMounted(() => {
 
     watchEffect(() => {
         let width = 68;
-        for (const file of props.files) {
+        for (const file of [...props.files, ...(props.otherFiles ?? [])]) {
             // 左右の余白6pxと罫線1pxも含め、端数を切り上げる。
             width = Math.max(width, Math.ceil(context.measureText(file.filename).width) + 7 + (props.variant !== 'output' ? 20 : 0));
         }
@@ -114,20 +122,15 @@ onMounted(() => {
 const columns = computed(() => [
     { label: 'No', width: 24 },
     { label: 'ファイル名', width: filenameWidth.value },
-    ...(props.variant === 'general' ? [
-        { label: 'サイズ', width: 110 },
-        { label: '更新日時', width: 160 },
+    { label: '説明' },
+    { label: '個別情報', width: 168 },
+    ...(props.variant === 'output' ? [
+        { label: '詳細', width: 186 },
     ] : [
-        { label: '説明' },
-        { label: '個別情報', width: 168 },
-        ...(props.variant === 'output' ? [
-            { label: '詳細', width: 186 },
-        ] : [
-            { label: '更新No', width: 48 },
-            { label: '更新Ver', width: 68 },
-            { label: '条件', width: 30 },
-            { label: '車種', width: 40 },
-        ]),
+        { label: '更新No', width: 48 },
+        { label: '更新Ver', width: 68 },
+        { label: '条件', width: 30 },
+        { label: '車種', width: 40 },
     ]),
 ].map((column, index) => ({ ...column, width: resizedWidths.value?.[index] ?? column.width })));
 // 説明列に最低80pxを残し、収まらない場合は横スクロールする。
@@ -171,7 +174,7 @@ const backgroundColumns = computed(() => columns.value
                         @mouseleave="hideImPreview"
                         @click="column.label === 'ファイル名' && selectFile(index)"
                         @dblclick="column.label === 'ファイル名' && openFile(index)"
-                        :title="column.label === '個別情報' ? (isImFile(file.filename) ? undefined : file.individualInfo || undefined) : column.label === '説明' ? descriptionTooltip(file) : column.label === 'ファイル名' ? [file.filename, formatFileTimestamp(file.modifiedAt)].filter(Boolean).join(' ') : undefined">
+                        :title="column.label === '個別情報' ? (isImFile(file.filename) ? undefined : file.individualInfo || undefined) : column.label === '説明' ? descriptionTooltip(file) : column.label === 'ファイル名' ? filenameTooltip(file) : undefined">
                         <template v-if="column.label === 'No'">{{ index + 1 }}</template>
                         <template v-else-if="column.label === 'ファイル名'">
                             <span v-if="variant !== 'output'" class="file-with-icon">
@@ -181,8 +184,6 @@ const backgroundColumns = computed(() => columns.value
                             </span>
                             <template v-else>{{ file.filename }}</template>
                         </template>
-                        <template v-else-if="column.label === 'サイズ'">{{ file.size == null ? '' : formatFileSize(file.size) }}</template>
-                        <template v-else-if="column.label === '更新日時'">{{ formatFileTimestamp(file.modifiedAt) }}</template>
                         <template v-else-if="column.label === '説明'">{{ file.description }}</template>
                         <template v-else-if="column.label === '個別情報'">
                             <span v-if="file.filename === 'FILE-BQ.001' || file.filename === 'FILE-BM.002'" class="individual-info-with-details">
@@ -211,6 +212,25 @@ const backgroundColumns = computed(() => columns.value
                         <template v-else-if="column.label === '条件'">{{ file.condition }}</template>
                         <template v-else-if="column.label === '車種'">{{ file.carType }}</template>
                     </td>
+                </tr>
+            </tbody>
+            <tbody v-if="otherFiles !== undefined" class="other-files" :aria-busy="otherFilesLoading">
+                <tr class="other-files-heading"><td :colspan="columns.length">その他のファイル（選択フォルダー直下）</td></tr>
+                <tr v-if="otherFilesLoading"><td :colspan="columns.length" role="status">ファイルを読み込んでいます…</td></tr>
+                <tr v-else-if="otherFilesError"><td :colspan="columns.length" role="alert">{{ otherFilesError }}</td></tr>
+                <tr v-else-if="!otherFiles.length"><td :colspan="columns.length" role="status">その他のファイルはありません。</td></tr>
+                <tr v-for="(file, index) in otherFiles" :key="file.filename">
+                    <td></td>
+                    <td class="filename-cell" :class="{ 'selected-cell': selectedRow === files.length + index }" :title="filenameTooltip(file)"
+                        @click="!otherFilesLoading && selectFile(files.length + index)"
+                        @dblclick="!disabled && !otherFilesLoading && emit('openOtherFile', file.filename)">
+                        <span class="file-with-icon">
+                            <img v-if="file.icon" class="file-icon" :src="file.icon" alt="" draggable="false">
+                            <svg v-else class="file-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6l4 4v9H3Z" fill="#fff" stroke="#94a3b8"/><path d="M9 1.5v4h4" fill="none" stroke="#94a3b8"/></svg>
+                            <span>{{ file.filename }}</span>
+                        </span>
+                    </td>
+                    <td :colspan="columns.length - 2"></td>
                 </tr>
             </tbody>
         </table>
@@ -252,6 +272,7 @@ const backgroundColumns = computed(() => columns.value
 .im-preview canvas { display: block; max-width: 100%; height: auto; }
 
 .filename-cell { user-select: none; }
+.other-files-heading td { background: #edf4fd; color: #255b9f; border-top: 1px solid #cbd5e1; }
 .individual-info-with-details { display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; }
 .individual-info-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .details-button {
