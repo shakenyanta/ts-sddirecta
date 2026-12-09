@@ -444,6 +444,12 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 fn publish_report(source: &Path, destination: &Path) -> Result<(), String> {
+    if !source.join("screenshots/app.png").is_file() {
+        return Err(
+            "アプリ画面のない報告は送信できません。報告画面を開き直して新しく報告してください"
+                .into(),
+        );
+    }
     if destination.exists() {
         // A completed report is immutable; retries never append or overwrite.
         let original = fs::read(source.join("environment.json")).map_err(|e| e.to_string())?;
@@ -612,15 +618,11 @@ fn windows_version() -> String {
 pub async fn submit_bug_report(
     token: String,
     description: String,
-    include_image: bool,
     screen_messages: String,
 ) -> Result<Delivery, String> {
     require_pro()?;
-    if description.trim().is_empty()
-        || description.len() > MAX_TEXT
-        || screen_messages.len() > MAX_TEXT
-    {
-        return Err("症状・操作手順を入力してください（各64KB以内）".into());
+    if description.len() > MAX_TEXT || screen_messages.len() > MAX_TEXT {
+        return Err("説明文と画面メッセージは各64KB以内で入力してください".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let _submit = SUBMIT.try_lock().map_err(|_| "報告を保存中です")?;
@@ -628,17 +630,12 @@ pub async fn submit_bug_report(
         // cannot reuse a capture already consumed by a completed report.
         let capture = crate::app_capture::get(&token)?;
         let store = store()?;
-        let id = save_local_report(
-            &store,
-            &capture,
-            &description,
-            include_image,
-            &screen_messages,
-        )
-        .map_err(|error| {
-            crate::diagnostics::record("ERROR", &format!("report local save failed: {error}"));
-            error
-        })?;
+        let id = save_local_report(&store, &capture, &description, &screen_messages).map_err(
+            |error| {
+                crate::diagnostics::record("ERROR", &format!("report local save failed: {error}"));
+                error
+            },
+        )?;
         crate::app_capture::discard(&capture.token);
         store.record("REPORT", &format!("id={id} saved_local=true"));
         Ok(store.queue_report(id))
@@ -650,9 +647,12 @@ fn save_local_report(
     store: &Store,
     capture: &crate::app_capture::Capture,
     description: &str,
-    include_image: bool,
     screen_messages: &str,
 ) -> Result<String, String> {
+    let png = capture
+        .png
+        .as_ref()
+        .ok_or("アプリ画面を撮影できませんでした。報告画面を開き直してください")?;
     let stamp = now();
     let (year, date, time) = date_parts(&stamp);
     let id = format!("{date}_{time}_{}", capture.token);
@@ -684,14 +684,10 @@ fn save_local_report(
         }
         Err(e) => warnings.push(e),
     }
-    if include_image {
-        if let Some(png) = &capture.png {
-            let folder = staging.path().join("screenshots");
-            fs::create_dir(&folder).map_err(|e| e.to_string())?;
-            fs::write(folder.join("app.png"), png).map_err(|e| e.to_string())?;
-        }
-    }
-    let environment = serde_json::json!({ "report_id": id, "created_at": stamp, "timezone": "+09:00", "version": env!("CARGO_PKG_VERSION"), "edition": "pro", "development": cfg!(debug_assertions), "pc": store.machine, "windows": windows_version(), "architecture": std::env::consts::ARCH, "sd": crate::sd_session::summary(), "screenshot_attached": include_image && capture.png.is_some(), "screenshot_error": capture.error, "warnings": warnings });
+    let folder = staging.path().join("screenshots");
+    fs::create_dir(&folder).map_err(|e| e.to_string())?;
+    fs::write(folder.join("app.png"), png).map_err(|e| e.to_string())?;
+    let environment = serde_json::json!({ "report_id": id, "created_at": stamp, "timezone": "+09:00", "version": env!("CARGO_PKG_VERSION"), "edition": "pro", "development": cfg!(debug_assertions), "pc": store.machine, "windows": windows_version(), "architecture": std::env::consts::ARCH, "sd": crate::sd_session::summary(), "screenshot_attached": true, "screenshot_error": capture.error, "warnings": warnings });
     fs::write(
         staging.path().join("environment.json"),
         serde_json::to_vec_pretty(&environment).map_err(|e| e.to_string())?,
@@ -760,6 +756,31 @@ pub async fn open_local_reports() -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn optional_description_reaches_capture_validation_but_oversized_text_is_rejected() {
+        if require_pro().is_err() {
+            return;
+        }
+        for description in ["", "   "] {
+            let error = tauri::async_runtime::block_on(submit_bug_report(
+                "missing-capture".into(),
+                description.into(),
+                String::new(),
+            ))
+            .err()
+            .expect("missing capture must be rejected");
+            assert!(error.contains("撮影情報が失われました"), "{error}");
+        }
+        let error = tauri::async_runtime::block_on(submit_bug_report(
+            "missing-capture".into(),
+            "x".repeat(MAX_TEXT + 1),
+            String::new(),
+        ))
+        .err()
+        .expect("oversized text must be rejected");
+        assert!(error.contains("64KB"));
+    }
+
     fn fixture() -> (tempfile::TempDir, Store) {
         let root = tempfile::tempdir().unwrap();
         let (queue, _rx) = mpsc::sync_channel(1);
@@ -814,21 +835,20 @@ mod tests {
         assert_eq!(fs::read_to_string(shared).unwrap().lines().count(), 3);
     }
     #[test]
-    fn reports_include_exact_app_image_or_exclude_it_and_keep_short_dates() {
+    fn reports_always_include_exact_app_image_and_keep_short_dates() {
         let (_root, store) = fixture();
         store.record("ERROR", "test error");
-        for (available, include) in [(true, true), (true, false), (false, true)] {
-            let capture = capture(available);
-            let id = save_local_report(&store, &capture, "症状と操作手順", include, "14:30 エラー")
-                .unwrap();
+        {
+            let capture = capture(true);
+            let id = save_local_report(&store, &capture, "症状と操作手順", "14:30 エラー").unwrap();
             let path = store.report_path(&id).unwrap();
             assert_eq!(
-                path.join("screenshots/app.png").exists(),
-                available && include
+                fs::read(path.join("screenshots/app.png")).unwrap(),
+                capture.png.clone().unwrap()
             );
             let env: serde_json::Value =
                 serde_json::from_slice(&fs::read(path.join("environment.json")).unwrap()).unwrap();
-            assert_eq!(env["screenshot_attached"], available && include);
+            assert_eq!(env["screenshot_attached"], true);
             assert_eq!(
                 env["created_at"]
                     .as_str()
@@ -847,13 +867,30 @@ mod tests {
                 "14:30 エラー"
             );
             assert!(store.pending().unwrap().contains(&id));
-            assert!(save_local_report(&store, &capture, "duplicate", include, "").is_err());
+            assert!(save_local_report(&store, &capture, "duplicate", "").is_err());
         }
+    }
+    #[test]
+    fn missing_screenshot_prevents_local_save_and_transfer() {
+        let (root, store) = fixture();
+        let error = save_local_report(&store, &capture(false), "", "").unwrap_err();
+        assert!(error.contains("報告画面を開き直してください"));
+        assert!(!store.root().join("reports").exists());
+        // Old pending reports without an image must be retained, not sent.
+        let source = root.path().join("old-report");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("report.txt"), "old report").unwrap();
+        let destination = root.path().join("shared-report");
+        assert!(publish_report(&source, &destination)
+            .unwrap_err()
+            .contains("アプリ画面のない報告"));
+        assert!(source.join("report.txt").is_file());
+        assert!(!destination.exists());
     }
     #[test]
     fn failed_delivery_preserves_report_and_retry_publishes_one_complete_folder() {
         let (root, store) = fixture();
-        let id = save_local_report(&store, &capture(true), "送信テスト", true, "").unwrap();
+        let id = save_local_report(&store, &capture(true), "送信テスト", "").unwrap();
         let folder = store.folder().unwrap();
         fs::write(&folder, b"blocks directory creation").unwrap();
         let failed = store.deliver(&id);

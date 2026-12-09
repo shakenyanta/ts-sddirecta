@@ -50,7 +50,7 @@ const copiedHistoryPaths = [];
 let historyClipboardFails = false;
 let reportingFolder = localStorage.getItem('mock-report-folder') || ${JSON.stringify(String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`)};
 let reportCaptures = 0, reportPending = 0, reportSubmissions = [], captureBeforeDialog = true, captureAfterMenuClosed = true;
-const mockPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+let finishReportSubmission;
 if (${verifyHistory}) Object.defineProperty(navigator, 'clipboard', { value: {
   async writeText(text) {
     if (historyClipboardFails) throw Error('Mock clipboard denied');
@@ -68,10 +68,11 @@ window.__TAURI_INTERNALS__ = {
       captureBeforeDialog &&= !document.querySelector('.report-dialog').open;
       captureAfterMenuClosed &&= !document.querySelector('.menu-dropdown');
       reportCaptures++;
-      return { token: 'capture-' + reportCaptures, image: reportCaptures === 1 ? mockPng : null, error: reportCaptures === 1 ? null : 'Mock capture failure' };
+      return { token: 'capture-' + reportCaptures, captured: reportCaptures !== 2, error: reportCaptures !== 2 ? null : 'Mock capture failure' };
     }
     if (command === 'submit_bug_report') {
       reportSubmissions.push(args); reportPending = reportSubmissions.length === 1 ? 1 : 0;
+      if (reportSubmissions.length === 1) await new Promise(resolve => { finishReportSubmission = resolve; });
       return { id: 'mock-report', sent: reportPending === 0, local_path: 'mock-local-report', destination: reportingFolder, error: reportPending ? 'Mock offline' : null };
     }
     if (command === 'retry_bug_reports') { reportPending = 0; return [{ id: 'mock-report', sent: true, destination: reportingFolder, local_path: 'mock-local-report' }]; }
@@ -158,30 +159,60 @@ window.addEventListener('load', async () => {
       if (${verifyLite}) {
         audit.liteHidden = !button && !document.querySelector('.menu-report-button') && reportCaptures === 0 && reportSubmissions.length === 0;
       } else {
+        audit.headerReportRemoved = !button;
         const menuReport = document.querySelector('.menu-report-button');
+        const openFromMenu = async () => {
+          document.querySelector('.menu-toggle').click(); await render();
+          document.querySelector('.menu-report-button').click(); await delay(100); await render();
+        };
         audit.menuOrder = menuReport?.previousElementSibling?.textContent === 'ログ表示';
         menuReport.click(); await delay(100); await render();
         const dialog = document.querySelector('.report-dialog');
+        const centered = () => {
+          const box = dialog.getBoundingClientRect();
+          return Math.abs(box.left + box.width / 2 - innerWidth / 2) <= 1
+            && Math.abs(box.top + box.height / 2 - innerHeight / 2) <= 1;
+        };
+        audit.inputCentered = centered();
         audit.menuClosedBeforeCapture = captureAfterMenuClosed && !document.querySelector('.menu-dropdown');
-        audit.preview = dialog.open && !!dialog.querySelector('.report-preview') && captureBeforeDialog;
+        audit.noImageControls = dialog.open && !dialog.querySelector('img, [type=checkbox]') && !dialog.textContent.includes('アプリ画面を添付する') && captureBeforeDialog;
+        audit.noLocalFolderButton = ![...dialog.querySelectorAll('button')].some(b => b.textContent === 'PC内の保存先');
+        audit.noAttachmentSummary = !dialog.textContent.includes('診断ログ・操作ログ・画面のメッセージ・アプリとWindowsの情報を添付します。') && !dialog.querySelector('.report-folder');
         const bounds = dialog.getBoundingClientRect();
         audit.fits = bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
         const describe = text => { const input = dialog.querySelector('textarea'); input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); };
-        describe('SD書込後にエラーが出ました');
-        dialog.querySelector('[type="checkbox"]').click(); await render();
-        dialog.querySelector('[type="submit"]').click(); await delay(100); await render();
+        audit.emptyDescriptionEnabled = !dialog.querySelector('textarea').required && !dialog.querySelector('[type="submit"]').disabled;
+        dialog.querySelector('[type="submit"]').click(); await render();
+        const sendingBounds = dialog.getBoundingClientRect();
+        audit.sendingSizeUnchanged = sendingBounds.width === bounds.width && sendingBounds.height === bounds.height && centered();
+        audit.sendingMessage = dialog.querySelector('.report-progress')?.textContent === '転送しています';
+        finishReportSubmission(); await delay(100); await render();
         audit.savedOffline = dialog.textContent.includes('PC内に未送信として保存しました') && dialog.textContent.includes('mock-local-report');
-        audit.excluded = reportSubmissions[0].includeImage === false && reportSubmissions[0].token === 'capture-1';
+        audit.offlineCentered = centered();
+        audit.noLocalFolderButtonOffline = ![...dialog.querySelectorAll('button')].some(b => b.textContent === 'PC内の保存先');
+        audit.automaticAttachment = !('includeImage' in reportSubmissions[0]) && reportSubmissions[0].token === 'capture-1';
+        audit.emptyDescriptionSent = reportSubmissions[0].description === '';
         [...dialog.querySelectorAll('button')].find(b => b.textContent.includes('未送信を再送')).click(); await delay(100); await render();
-        audit.retry = dialog.textContent.includes('送信完了') && reportPending === 0;
-        [...dialog.querySelectorAll('button')].find(b => b.textContent === '閉じる').click(); await render();
-        button.click(); await delay(100); await render();
+        const simpleSuccess = () => dialog.querySelector('#bug-report-success')?.textContent === '送信しました'
+          && !dialog.querySelector('h2') && dialog.querySelectorAll('p').length === 1
+          && dialog.querySelectorAll('button').length === 1 && dialog.querySelector('.report-ok')?.textContent === 'OK'
+          && document.activeElement === dialog.querySelector('.report-ok')
+          && dialog.getBoundingClientRect().width <= 340;
+        audit.retry = simpleSuccess() && reportPending === 0;
+        audit.successCentered = centered();
+        dialog.querySelector('.report-ok').click(); await render();
+        await openFromMenu();
         audit.captureFailure = dialog.open && !dialog.querySelector('.report-preview') && dialog.textContent.includes('Mock capture failure');
-        describe('画像なしの報告'); await render();
+        audit.captureFailureDisabled = dialog.querySelector('[type="submit"]').disabled;
+        dialog.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true })); await render();
+        audit.captureFailureBlocked = reportSubmissions.length === 1 && dialog.textContent.includes('報告画面を開き直してください');
+        dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await render();
+        await openFromMenu();
+        describe('不具合の報告'); await render();
         dialog.querySelector('[type="submit"]').click(); await delay(100); await render();
-        audit.textOnly = reportSubmissions[1].includeImage === false && dialog.textContent.includes('送信完了');
-        [...dialog.querySelectorAll('button')].find(b => b.textContent === '閉じる').click(); await render();
-        button.click(); await delay(100); await render();
+        audit.freshCaptureSent = reportSubmissions[1].token === 'capture-3' && !('includeImage' in reportSubmissions[1]) && simpleSuccess();
+        dialog.querySelector('.report-ok').click(); await render();
+        await openFromMenu();
         const before = reportSubmissions.length;
         dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await render();
         audit.cancelled = !dialog.open && reportSubmissions.length === before;

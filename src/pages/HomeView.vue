@@ -1787,7 +1787,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 						:aria-controls="`option-panel-${tab.id}`" :tabindex="activeOptionTab === tab.id ? 0 : -1"
 						@click="selectOptionTab(tab.id)" @keydown="navigateOptionTab($event, index)">{{ tab.label }}</button>
 				</div>
-				<BugReport v-if="features.supportReports" ref="bugReport" :disabled="closing" :folder="logFolder"
+				<BugReport v-if="features.supportReports" ref="bugReport" :disabled="closing"
 					:messages="messages.map(message => `${message.time} ${message.text}`).join('\n').slice(-16000)"
 					@notice="(text, warning) => appendMessage(warning ? { text, warning: true } : text)" />
 				<details ref="historySettingsMenu" class="history-settings"

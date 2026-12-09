@@ -11,47 +11,62 @@ function reportView(invoke) {
   const bindings = { invoke, defineProps: () => props, defineEmits: () => (...args) => notices.push(args), defineExpose: () => {},
     ref: value => ({ value }), nextTick: async () => {}, onMounted: () => {}, onUnmounted: fn => { unmount = fn; } };
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-  const api = new Function(...Object.keys(bindings), js + '\nreturn {dialog,preview,description,includeImage,capturing,sending,pending,error,result,retryNotice,open,close,send,retry};')(...Object.values(bindings));
-  api.dialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  const api = new Function(...Object.keys(bindings), js + '\nreturn {dialog,preview,description,capturing,sending,pending,error,result,retryNotice,open,close,send,retry};')(...Object.values(bindings));
+  api.dialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; }, querySelector() { return null; } };
   return { ...api, props, notices, unmount: () => unmount() };
 }
 
-test('report captures before opening, previews, excludes the image on request and submits once', async () => {
+test('report captures before opening and submits with no image exclusion option', async () => {
   const calls = [];
   let ui;
   ui = reportView(async (command, args) => {
     calls.push({ command, args });
     if (command === 'capture_report_preview') {
       assert.equal(ui.dialog.value.open, false);
-      return { token: 'capture-id', image: 'data:image/png;base64,APP', error: null };
+      return { token: 'capture-id', captured: true, error: null };
     }
     if (command === 'get_reporting_status') return { pending: 0 };
     if (command === 'submit_bug_report') return { id: 'report-id', sent: true, local_path: 'local', destination: 'shared' };
   });
   await ui.open();
   assert.equal(ui.dialog.value.open, true);
-  assert.match(ui.preview.value.image, /APP/);
+  assert.equal(ui.preview.value.captured, true);
   ui.description.value = '症状と操作手順';
-  ui.includeImage.value = false;
   await ui.send();
   const submission = calls.find(c => c.command === 'submit_bug_report');
-  assert.deepEqual(submission.args, { token: 'capture-id', description: '症状と操作手順', includeImage: false, screenMessages: '14:30 エラー' });
+  assert.deepEqual(submission.args, { token: 'capture-id', description: '症状と操作手順', screenMessages: '14:30 エラー' });
   assert.equal(ui.result.value.sent, true);
   ui.close();
   assert.equal(ui.dialog.value.open, false);
 });
 
-test('failed capture still permits a text report and failed transfer retains the local result for retry', async () => {
+test('empty or whitespace-only descriptions can be submitted with the collected evidence', async () => {
+  for (const description of ['', '   ']) {
+    let submitted;
+    const ui = reportView(async (command, args) => {
+      if (command === 'capture_report_preview') return { token: 'id', captured: true, error: null };
+      if (command === 'get_reporting_status') return { pending: 0 };
+      if (command === 'submit_bug_report') { submitted = args; return { id: 'report', sent: true }; }
+    });
+    await ui.open(); ui.description.value = description;
+    await ui.send();
+    assert.equal(submitted.description, description);
+    assert.equal('includeImage' in submitted, false);
+    assert.equal(submitted.screenMessages, '14:30 エラー');
+    assert.equal(ui.result.value.sent, true);
+  }
+});
+
+test('failed transfer retains the report and its captured image for retry', async () => {
   let sent = false;
   const ui = reportView(async command => {
-    if (command === 'capture_report_preview') return { token: 'id', image: null, error: 'capture failed' };
+    if (command === 'capture_report_preview') return { token: 'id', captured: true, error: null };
     if (command === 'get_reporting_status') return { pending: sent ? 0 : 1 };
     if (command === 'submit_bug_report') return { id: 'report', sent: false, local_path: 'local', error: 'offline' };
     if (command === 'retry_bug_reports') { sent = true; return [{ id: 'report', sent: true, destination: 'shared' }]; }
   });
   await ui.open();
-  assert.equal(ui.includeImage.value, false);
-  ui.description.value = '画像なしで報告';
+  ui.description.value = '不具合の報告';
   await ui.send();
   assert.equal(ui.result.value.local_path, 'local');
   assert.equal(ui.pending.value, 1);
@@ -64,7 +79,7 @@ test('cancel never submits, busy controls prevent duplicate sends, and local fai
   let submissions = 0, release;
   const waiting = new Promise(resolve => { release = resolve; });
   const ui = reportView(async command => {
-    if (command === 'capture_report_preview') return { token: 'id', image: null, error: 'capture failed' };
+    if (command === 'capture_report_preview') return { token: 'id', captured: true, error: null };
     if (command === 'get_reporting_status') return { pending: 0 };
     if (command === 'submit_bug_report') { submissions++; await waiting; throw Error('local disk full'); }
   });
@@ -78,4 +93,22 @@ test('cancel never submits, busy controls prevent duplicate sends, and local fai
   assert.match(ui.error.value, /local disk full/);
   assert.equal(ui.description.value, '説明を保持');
   assert.equal(ui.preview.value.token, 'id');
+});
+
+
+test('failed capture prevents submission even when send is called directly', async () => {
+  let submissions = 0;
+  const ui = reportView(async command => {
+    if (command === 'capture_report_preview') return { token: 'failed', captured: false, error: 'capture failed' };
+    if (command === 'get_reporting_status') return { pending: 0 };
+    if (command === 'submit_bug_report') submissions++;
+  });
+  await ui.open();
+  ui.description.value = '症状と操作手順';
+  await ui.send();
+  assert.equal(submissions, 0);
+  assert.equal(ui.result.value, null);
+  assert.equal(ui.dialog.value.open, true);
+  ui.close();
+  assert.equal(ui.preview.value, null);
 });

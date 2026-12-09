@@ -1,5 +1,4 @@
 //! Capture the requesting WebView only. No desktop/window-DC capture or fallback.
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -23,7 +22,7 @@ static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
 #[derive(Serialize)]
 pub struct Preview {
     pub token: String,
-    pub image: Option<String>,
+    pub captured: bool,
     pub error: Option<String>,
 }
 
@@ -128,10 +127,7 @@ pub async fn preview(window: tauri::WebviewWindow) -> Result<Preview, String> {
     };
     let preview = Preview {
         token,
-        image: capture
-            .png
-            .as_ref()
-            .map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))),
+        captured: capture.png.is_some(),
         error: capture.error.clone(),
     };
     *CAPTURE.lock().map_err(|e| e.to_string())? = Some(capture);
