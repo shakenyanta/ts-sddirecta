@@ -5,6 +5,8 @@ fn greet(name: &str) -> String {
 }
 
 mod diagnostics;
+mod support;
+mod app_capture;
 mod sd_session;
 mod webview_recovery;
 mod receipt;
@@ -115,6 +117,7 @@ async fn run_sd_format(
         } else {
             label.trim().to_ascii_uppercase()
         };
+        support::record("SD_TARGET", &format!("kind=format run_id={} drive={} disk={} filesystem={} label={label:?}", plan.run_id, plan.drive, plan.target.disk, plan.file_system));
         sd_worker::format(plan, label, simple_test, app).await
     }.await;
     session.finish(&result);
@@ -496,6 +499,7 @@ async fn run_sd_write(run_id: String, app: tauri::AppHandle) -> Result<sd_batch:
             })
             .await
             .map_err(|e| e.to_string())??;
+        support::sd_plan("write", &checked);
         sd_worker::write_batch(checked, app).await
     }.await;
     session.finish(&result);
@@ -523,6 +527,7 @@ async fn run_sd_read(
         })
         .await
         .map_err(|e| e.to_string())??;
+        support::sd_plan("read", &plan);
         sd_worker::read_batch(plan, app).await
     }.await;
     session.finish(&result);
@@ -562,6 +567,7 @@ async fn run_sd_ff_initialize(
         })
         .await
         .map_err(|e| e.to_string())??;
+        support::sd_plan("ff", &plan);
         sd_worker::ff_batch(plan, app).await
     }.await;
     session.finish(&result);
@@ -793,6 +799,7 @@ pub fn run() {
         .setup(move |app| {
             use tauri::Manager;
             if let Err(error) = diagnostics::path() { eprintln!("diagnostic log initialization failed: {error}"); }
+            if let Err(error) = support::initialize() { diagnostics::record("WARN", &format!("support initialization failed: {error}")); }
             diagnostics::record("INFO", &format!("application_started version={} edition={} development={}", app.package_info().version, edition.label(), cfg!(debug_assertions)));
             if let Err(error) = webview_recovery::init(app.handle()) { diagnostics::record("ERROR", &format!("native recovery host initialization failed: {error}")); }
             if let Some(window) = app.get_webview_window("main") {
@@ -820,6 +827,14 @@ pub fn run() {
         })
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
+            support::get_reporting_status,
+            support::set_reporting_folder,
+            support::record_support_error,
+            support::capture_report_preview,
+            support::discard_report_capture,
+            support::submit_bug_report,
+            support::retry_bug_reports,
+            support::open_local_reports,
             webview_recovery::webview_ready,
             webview_recovery::sd_session_restored,
             sd_session::get_sd_session,
@@ -928,6 +943,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                support::shutdown();
                 let _ = sd_worker::shutdown();
             }
         });

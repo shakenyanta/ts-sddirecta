@@ -30,6 +30,7 @@ test('edition is fetched once and pro is unavailable until Rust responds', async
   });
   assert.equal(module.isLite.value, true);
   assert.equal(module.features.value.optionPanel, false);
+  assert.equal(module.features.value.supportReports, false);
   assert.equal(module.features.value.folderSelector, false);
   const pending = module.initializeEdition();
   assert.equal(module.initializeEdition(), pending);
@@ -39,6 +40,7 @@ test('edition is fetched once and pro is unavailable until Rust responds', async
   assert.equal(module.isLite.value, false);
   assert.equal(module.features.value.folderSelector, true);
   assert.equal(module.features.value.optionPanel, true);
+  assert.equal(module.features.value.supportReports, true);
   assert.equal(module.editionLabel.value, 'プロ版［開発］');
 });
 
@@ -47,6 +49,7 @@ test('lite, settings warnings, invalid responses and connection failures stay di
   await lite.initializeEdition();
   assert.equal(lite.isLite.value, true);
   assert.equal(lite.features.value.optionPanel, false);
+  assert.equal(lite.features.value.supportReports, false);
   assert.equal(lite.editionLabel.value, 'ライト版');
   assert.equal(lite.editionInfo.value.warning, '設定エラー');
   for (const response of [null, { edition: 'unknown' }]) {

@@ -43,7 +43,7 @@ windows-sys = { version = "0.52", features = [
 tracing = "0.1"
 # Match the COM types used by the locked Tauri/wry versions.
 webview2-com = "=0.38.2"
-windows = { version = "=0.61.3", features = ["Win32_System_Com"] }
+windows = { version = "=0.61.3", features = ["Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
 
 # Portable exe: optimize size without changing panic/unwind behavior.
 [profile.release]

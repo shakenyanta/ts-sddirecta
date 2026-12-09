@@ -73,6 +73,7 @@ impl Session {
     }
     // Caller holds WRITE_RUNNING, including during preparation.
     pub fn start(app: &tauri::AppHandle, kind: &str, run_id: &str, preparation: bool) -> Self {
+        if !preparation { crate::support::record("SD_START", &format!("kind={kind} run_id={run_id}")); }
         if let Ok(mut current) = SESSION.lock() {
             let revision = current.as_ref().map_or(1, |s| s.revision + 1);
             *current = Some(Snapshot {
@@ -115,6 +116,11 @@ impl Session {
             None
         };
         if let Some(snapshot) = snapshot {
+            if !snapshot.preparation || snapshot.error.is_some() {
+                crate::support::record(if snapshot.error.is_some() { "ERROR" } else { "SD_END" },
+                    &format!("kind={} run_id={} preparation={} completed={} result={:?}", snapshot.kind, snapshot.run_id, snapshot.preparation,
+                        snapshot.progress.as_ref().map_or(0, |p| p.completed), snapshot.error.as_deref().unwrap_or("success")));
+            }
             let _ = self.app.emit("sd-session-finished", snapshot);
         }
     }
@@ -148,6 +154,9 @@ fn update_progress(snapshot: &mut Snapshot, progress: &Progress) {
 }
 
 pub fn progress(app: &tauri::AppHandle, progress: Progress) {
+    if matches!(progress.stage.as_str(), "file_done" | "final_file_done" | "failed" | "final_failed") {
+        crate::support::record("SD_FILE_RESULT", &format!("run_id={} filename={:?} stage={} completed={}/{} error={:?}", progress.run_id, progress.filename, progress.stage, progress.completed, progress.total, progress.error));
+    }
     if let Ok(mut current) = SESSION.lock() {
         if let Some(s) = current
             .as_mut()

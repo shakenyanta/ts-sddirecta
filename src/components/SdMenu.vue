@@ -2,10 +2,10 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { getName, getVersion } from '@tauri-apps/api/app';
-import { editionLabel } from '../editions';
+import { editionLabel, features } from '../editions';
 
 const props = defineProps<{ canWrite: boolean; canRead?: boolean; canInitialize?: boolean; busy?: boolean; writeLabel?: string; requiredCapacity?: number }>();
-const emit = defineEmits<{ write: [drive: string]; read: [drive: string]; initialize: [drive: string]; format: [drive: string]; action: [label: string]; error: [message: string]; warning: [message: string] }>();
+const emit = defineEmits<{ write: [drive: string]; read: [drive: string]; initialize: [drive: string]; format: [drive: string]; report: []; action: [label: string]; error: [message: string]; warning: [message: string] }>();
 const actionsOpen = ref(false);
 const actionsContainer = ref<HTMLElement | null>(null);
 const actionsButton = ref<HTMLButtonElement | null>(null);
@@ -225,6 +225,14 @@ async function openDiagnosticLog() {
 	}
 }
 
+async function requestReport() {
+    if (disposed || installingUpdate.value || !features.value.supportReports) return;
+    actionsOpen.value = false;
+    // Remove the dropdown before the shared report flow captures the app.
+    await nextTick();
+    if (!disposed) emit('report');
+}
+
 function onKeydown(event: KeyboardEvent) {
 	if (event.key === 'Escape' && actionsOpen.value) {
 		actionsOpen.value = false;
@@ -292,6 +300,7 @@ onUnmounted(() => {
 				</div>
 				<div class="menu-log-section">
 					<button type="button" @click="openDiagnosticLog">ログ表示</button>
+					<button v-if="features.supportReports" type="button" class="menu-report-button" :disabled="installingUpdate" @click="requestReport">報告</button>
 				</div>
 				<div class="menu-info-section">
 					<button type="button" :disabled="busy || installingUpdate" @click="showAppInfo('アップデート確認')">アップデート確認</button>

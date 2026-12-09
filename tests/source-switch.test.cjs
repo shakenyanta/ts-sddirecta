@@ -23,6 +23,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
   const source = readFileSync('src/pages/HomeView.vue', 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
     .replace(/^import .*;\r?$/gm, '');
   let mount, unmount, listener, timer, copied, unlistened = false;
+  const supportErrors = [];
   const eventListeners = new Map();
   const keyListeners = new Set();
   const pasteListeners = new Set();
@@ -33,7 +34,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     performance: clock,
     Date: DateClass,
     crypto: require('node:crypto').webcrypto,
-    features: { get value() { const enabled = typeof optionPanel === 'function' ? optionPanel() : optionPanel; return { optionPanel: enabled, mapDetails: enabled }; } },
+    features: { get value() { const enabled = typeof optionPanel === 'function' ? optionPanel() : optionPanel; return { optionPanel: enabled, mapDetails: enabled, supportReports: enabled }; } },
     ref: value => ({ value }),
     computed: get => ({ get value() { return get(); } }),
     nextTick: async () => {},
@@ -41,6 +42,9 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     onUnmounted: fn => { unmount = fn; },
     getCurrentWebview: () => ({ onDragDropEvent: async fn => { listener = fn; return () => { unlistened = true; }; } }),
     invoke: (command, args) => {
+      if (command === 'get_reporting_status') return Promise.resolve({ folder: storage?.getItem('__reporting-folder') ?? String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`, pending: 0, local_folder: '' });
+      if (command === 'set_reporting_folder') { storage?.setItem('__reporting-folder', args.folder); return Promise.resolve(); }
+      if (command === 'record_support_error') { supportErrors.push(args.message); return Promise.resolve(); }
       if (command === 'get_sd_session') return Promise.resolve(null);
       if (['sd_session_restored', 'dismiss_sd_session'].includes(command)) return Promise.resolve();
       return invoke(command, args);
@@ -83,7 +87,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
   `)(...Object.values(bindings));
   // Tests that call handlers without mounting model an already connected, idle view.
   api.writing.value = false;
-  return { ...api, mount: () => { api.writing.value = true; return mount(); }, unmount: () => unmount(),
+  return { ...api, supportErrors, mount: () => { api.writing.value = true; return mount(); }, unmount: () => unmount(),
     document,
     paste: (text, target = new PasteTarget(), defaultPrevented = false) => {
       const event = { target, defaultPrevented, clipboardData: { getData: type => type === 'text/plain' ? text : '' },
@@ -2278,6 +2282,14 @@ test('history clear preserves previous storage on failure and can save an empty 
   next.unmount();
 });
 
+test('only pro forwards visible errors to the operation log, and normal messages are omitted', async () => {
+  for (const pro of [true, false]) {
+    const ui = view(backend(), performance, Date, historyStorage(), pro);
+    await ui.appendMessage('フォルダーを選択しました', 'フォルダー選択：エラー確認用', 'エラー: 読込に失敗しました', { text: '履歴を保存できません', warning: true });
+    assert.deepEqual(ui.supportErrors, pro ? ['エラー: 読込に失敗しました', '履歴を保存できません'] : []);
+  }
+});
+
 test('log folder settings default to the shared folder and save, cancel and restore independently', async () => {
   const storage = historyStorage();
   const ui = view(backend(), performance, Date, storage);
@@ -2292,9 +2304,9 @@ test('log folder settings default to the shared folder and save, cancel and rest
   ui.editLogFolder();
   assert.equal(ui.logFolderDraft.value, ui.logFolder.value);
   ui.logFolderDraft.value = '  C:\\reports  ';
-  ui.saveLogFolder();
+  await ui.saveLogFolder();
   assert.equal(ui.logFolderDialog.value.open, false);
-  assert.equal(storage.getItem('sddirecta-log-folder-v1'), 'C:\\reports');
+  assert.equal(storage.getItem('__reporting-folder'), 'C:\\reports');
   ui.unmount();
   const next = view(backend(), performance, Date, storage);
   await next.mount();
@@ -2310,15 +2322,15 @@ test('log folder settings preserve the previous value on invalid input or storag
   ui.logFolderDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
   ui.editLogFolder();
   ui.logFolderDraft.value = '   ';
-  ui.saveLogFolder();
+  await ui.saveLogFolder();
   assert.match(ui.logFolderError.value, /有効なログフォルダ/);
   assert.equal(ui.logFolderDialog.value.open, true);
   ui.logFolderDraft.value = 'C:\\new';
   storage.setItem = () => { throw Error('Write denied'); };
-  ui.saveLogFolder();
+  await ui.saveLogFolder();
   assert.match(ui.logFolderError.value, /Write denied/);
   assert.equal(ui.logFolder.value, 'C:\\existing');
-  assert.equal(storage.getItem('sddirecta-log-folder-v1'), 'C:\\existing');
+  assert.equal(storage.getItem('__reporting-folder'), 'C:\\existing');
   ui.unmount();
   storage.getItem = () => { throw Error('Read denied'); };
   const next = view(backend(), performance, Date, storage);
@@ -2329,7 +2341,7 @@ test('log folder settings preserve the previous value on invalid input or storag
 
 function historyStorage() {
   const values = new Map();
-  return { values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  return { values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
 }
 
 test('fixed path rules survive empty saves, missing storage and legacy overrides', () => {

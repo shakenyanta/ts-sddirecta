@@ -6,6 +6,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import SdMenu from '../components/SdMenu.vue';
 import OptionGrid from '../components/OptionGrid.vue';
 import FolderCombo from '../components/FolderCombo.vue';
+import BugReport from '../components/BugReport.vue';
 import { features, initializeEdition } from '../editions';
 import { folderPathAt, splitFolderPath } from '../utils/executablePath';
 import { folderTreeStorageKey, parseFolderTreeState, type FolderTreeState } from '../utils/folderTreeState';
@@ -70,6 +71,8 @@ const logFolder = ref(defaultLogFolder);
 const logFolderDraft = ref('');
 const logFolderDialog = ref<HTMLDialogElement | null>(null);
 const logFolderError = ref('');
+const logFolderSaving = ref(false);
+const bugReport = ref<InstanceType<typeof BugReport> | null>(null);
 
 function editLogFolder() {
 	if (disposed || closing.value || !logFolderDialog.value || logFolderDialog.value.open) return;
@@ -79,6 +82,7 @@ function editLogFolder() {
 }
 
 function cancelLogFolder() {
+	if (logFolderSaving.value) return;
 	logFolderError.value = '';
 	logFolderDialog.value?.close();
 }
@@ -89,22 +93,32 @@ function validatedLogFolder(value: string): string {
 	return folder;
 }
 
-function saveLogFolder() {
-	if (disposed || closing.value || !logFolderDialog.value?.open) return;
+async function saveLogFolder() {
+	if (disposed || closing.value || logFolderSaving.value || !logFolderDialog.value?.open) return;
+	logFolderSaving.value = true;
 	try {
 		const folder = validatedLogFolder(logFolderDraft.value);
-		localStorage.setItem(logFolderStorageKey, folder);
+		await invoke('set_reporting_folder', { folder });
 		logFolder.value = folder;
+		// Rust is authoritative; retire the earlier UI-only setting after migration.
+		try { localStorage.removeItem(logFolderStorageKey); } catch { /* The saved Rust setting is already durable. */ }
+		logFolderSaving.value = false;
 		cancelLogFolder();
 	} catch (error) {
 		logFolderError.value = `ログフォルダ設定を保存できませんでした: ${String(error)}`;
-	}
+	} finally { logFolderSaving.value = false; }
 }
 
-function restoreLogFolder() {
+async function restoreLogFolder() {
 	try {
 		const saved = localStorage.getItem(logFolderStorageKey);
-		if (saved !== null) logFolder.value = validatedLogFolder(saved);
+		if (saved !== null) {
+			const folder = validatedLogFolder(saved);
+			await invoke('set_reporting_folder', { folder });
+			try { localStorage.removeItem(logFolderStorageKey); } catch { /* Retry migration next startup. */ }
+		}
+		const status = await invoke<{ folder: string }>('get_reporting_status', { activate: true });
+		logFolder.value = status.folder;
 	} catch (error) {
 		void appendMessage({ text: `ログフォルダ設定を復元できないため初期設定を使用します: ${String(error)}`, warning: true });
 	}
@@ -785,7 +799,8 @@ onMounted(async () => {
 	await initializeEdition();
 	if (disposed) return;
 	if (features.value.optionPanel) {
-        restoreLogFolder();
+        await restoreLogFolder();
+        if (disposed) return;
         restoreHistoryPathRules();
         restoreOptionTab();
     }
@@ -1116,6 +1131,15 @@ async function appendMessage(...newMessages: PanelMessage[]) {
     messages.value.push(...newMessages.map(message => ({
         ...(typeof message === 'string' ? { text: message } : message), time,
     })));
+    if (features.value.supportReports) {
+        for (const message of newMessages) {
+            const text = typeof message === 'string' ? message : message.text;
+            const summary = text.split(/[:：]/, 1)[0];
+            if ((typeof message !== 'string' && message.warning) || /失敗|エラー|できません|不正/.test(summary)) {
+                void invoke('record_support_error', { message: text.slice(0, 16000) }).catch(() => {});
+            }
+        }
+    }
     await nextTick();
     if (textPanel.value) {
         textPanel.value.scrollTop = textPanel.value.scrollHeight;
@@ -1686,7 +1710,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 				<div id="panel_menu" class="panel_menu">
 					<div ref="menuContent" class="menu-content">
 						<SdMenu ref="sdMenu" :required-capacity="requiredSdCapacity" :can-write="canSdWrite" :can-read="canSdRead" :can-initialize="canSdRead" :busy="initializing || writing || closing || writeDialogOpen" :write-label="closing ? '終了待ち…' : writing ? `${statusLabel}…` : 'SD書込'"
-							@write="onSdWrite" @read="onSdRead" @initialize="onSdFfInitialize" @format="onSdFormat" @action="logButtonPress" @error="appendMessage" @warning="text => appendMessage({ text, warning: true })" />
+							@write="onSdWrite" @read="onSdRead" @initialize="onSdFfInitialize" @format="onSdFormat" @report="bugReport?.open()" @action="logButtonPress" @error="appendMessage" @warning="text => appendMessage({ text, warning: true })" />
 					</div>
 				</div>
 				<div id="resizer1" class="resizer" @pointerdown="resize($event, 1)"></div>
@@ -1763,6 +1787,9 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 						:aria-controls="`option-panel-${tab.id}`" :tabindex="activeOptionTab === tab.id ? 0 : -1"
 						@click="selectOptionTab(tab.id)" @keydown="navigateOptionTab($event, index)">{{ tab.label }}</button>
 				</div>
+				<BugReport v-if="features.supportReports" ref="bugReport" :disabled="closing" :folder="logFolder"
+					:messages="messages.map(message => `${message.time} ${message.text}`).join('\n').slice(-16000)"
+					@notice="(text, warning) => appendMessage(warning ? { text, warning: true } : text)" />
 				<details ref="historySettingsMenu" class="history-settings"
 					@keydown.esc.stop.prevent="closeHistorySettingsMenu(); ($event.currentTarget as HTMLElement).querySelector('summary')?.focus()"
 					@focusout="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node | null) && closeHistorySettingsMenu()">
@@ -1844,11 +1871,11 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 		<form @submit.prevent="saveLogFolder">
 			<h2 id="log-folder-title">ログフォルダ設定</h2>
 			<label for="log-folder-path">ログフォルダ</label>
-			<input id="log-folder-path" v-model="logFolderDraft" type="text" required maxlength="32768" autofocus :disabled="closing" spellcheck="false" autocomplete="off">
+			<input id="log-folder-path" v-model="logFolderDraft" type="text" required maxlength="32768" autofocus :disabled="closing || logFolderSaving" spellcheck="false" autocomplete="off">
 			<p v-if="logFolderError" class="path-error" role="alert">{{ logFolderError }}</p>
 			<div class="history-clear-actions">
-				<button type="button" @click="cancelLogFolder">キャンセル</button>
-				<button type="submit" :disabled="closing">保存</button>
+				<button type="button" :disabled="logFolderSaving" @click="cancelLogFolder">キャンセル</button>
+				<button type="submit" :disabled="closing || logFolderSaving">{{ logFolderSaving ? '保存中…' : '保存' }}</button>
 			</div>
 		</form>
 	</dialog>
@@ -1954,6 +1981,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
                 <button v-if="operationKind === 'format' && writeStage === 'confirm'" type="button" class="close-write" :disabled="writing || !formatLabelValid" @click="startSdFormat">開始</button>
                 <button v-if="operationKind === 'read'" type="button" class="copy-log open-output" :disabled="writing" @click="openOutput">outputを開く</button>
                 <button v-if="failureDetails" type="button" class="copy-log" :disabled="writing" @click="openDiagnosticLog">診断ログを開く</button>
+                <button v-if="failureDetails && features.supportReports" type="button" class="copy-log report-sd-button" :disabled="writing || closing" @click="bugReport?.open()">報告</button>
                 <button type="button" class="copy-log" aria-live="polite" @click="copyWriteLog">{{ copyStatus || 'ログをコピー' }}</button>
                 <button type="button" class="close-write" :disabled="writing" @click="closeWriteDialog">{{ operationKind === 'format' && writeStage === 'confirm' ? 'キャンセル' : '閉じる' }}</button>
             </div>

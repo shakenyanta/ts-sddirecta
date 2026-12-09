@@ -1,5 +1,5 @@
 // Render the built app in Chromium with mocked IPC. Never access an SD card.
-// Usage: node scripts/verify-panel-scroll.mjs [path-to-chrome-or-edge] [--ff] [--write] [--update] [--format] [--history] [--history-reset] [--lite] [--recovery]
+// Usage: node scripts/verify-panel-scroll.mjs [path-to-chrome-or-edge] [--ff] [--write] [--update] [--format] [--history] [--history-reset] [--report] [--lite] [--recovery]
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, mkdtemp } from 'node:fs/promises';
@@ -17,6 +17,7 @@ const verifyLite = process.argv.includes('--lite');
 const verifyRecovery = process.argv.includes('--recovery');
 const verifyHistory = process.argv.includes('--history');
 const verifyHistoryReset = process.argv.includes('--history-reset');
+const verifyReport = process.argv.includes('--report');
 const root = resolve('dist');
 const csv = await readFile('config/sdDirectaxs.csv', 'utf8');
 const bootstrap = `
@@ -47,6 +48,9 @@ const historyResolutions = [];
 let historyResolveDelay = 0;
 const copiedHistoryPaths = [];
 let historyClipboardFails = false;
+let reportingFolder = localStorage.getItem('mock-report-folder') || ${JSON.stringify(String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`)};
+let reportCaptures = 0, reportPending = 0, reportSubmissions = [], captureBeforeDialog = true, captureAfterMenuClosed = true;
+const mockPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 if (${verifyHistory}) Object.defineProperty(navigator, 'clipboard', { value: {
   async writeText(text) {
     if (historyClipboardFails) throw Error('Mock clipboard denied');
@@ -57,6 +61,20 @@ window.__TAURI_INTERNALS__ = {
   metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
   transformCallback(fn) { const id = next++; callbacks.set(id, fn); return id; },
   async invoke(command, args = {}) {
+    if (command === 'get_reporting_status') return { folder: reportingFolder, pending: reportPending, local_folder: 'mock-local-reports' };
+    if (command === 'set_reporting_folder') { reportingFolder = args.folder; localStorage.setItem('mock-report-folder', args.folder); return; }
+    if (command === 'record_support_error' || command === 'discard_report_capture' || command === 'open_local_reports') return;
+    if (command === 'capture_report_preview') {
+      captureBeforeDialog &&= !document.querySelector('.report-dialog').open;
+      captureAfterMenuClosed &&= !document.querySelector('.menu-dropdown');
+      reportCaptures++;
+      return { token: 'capture-' + reportCaptures, image: reportCaptures === 1 ? mockPng : null, error: reportCaptures === 1 ? null : 'Mock capture failure' };
+    }
+    if (command === 'submit_bug_report') {
+      reportSubmissions.push(args); reportPending = reportSubmissions.length === 1 ? 1 : 0;
+      return { id: 'mock-report', sent: reportPending === 0, local_path: 'mock-local-report', destination: reportingFolder, error: reportPending ? 'Mock offline' : null };
+    }
+    if (command === 'retry_bug_reports') { reportPending = 0; return [{ id: 'mock-report', sent: true, destination: reportingFolder, local_path: 'mock-local-report' }]; }
     if (command === 'get_sd_session') {
       if (!${verifyRecovery}) return null;
       if (recoveryCase === 'race') {
@@ -82,6 +100,7 @@ window.__TAURI_INTERNALS__ = {
     }
     if (command === 'plugin:event|listen') { listeners.set(args.event, callbacks.get(args.handler)); return next++; }
     if (command.startsWith('plugin:event|')) return next++;
+    if (command === 'prepare_sd_write' && ${verifyReport}) throw Error('Mock SD preparation failure');
     if (command === 'prepare_sd_write') return { run_id: args.runId, drive: args.drive, directory: args.directory,
       capacity: 512 * 1024 * 1024, total_bytes: 512,
       entries: [{ filename: 'FILE-00.001', address: 0, size: 512, file_size: 512 }] };
@@ -115,7 +134,7 @@ window.__TAURI_INTERNALS__ = {
       : "{ drive: 'H:', type: 'Removable', size: 512 * 1024 * 1024 }"}];
     if (command === 'check_startup_csv') return true;
     if (command === 'read_startup_csv') return { contents: ${JSON.stringify(csv)}, source_folder: 'test CSV' };
-    if (command === 'find_dictionary_files') return { files: ${JSON.stringify(verifyWrite ? ['FILE-00.001'] : [])}, from_input: false, input_exists: true,
+    if (command === 'find_dictionary_files') return { files: ${JSON.stringify(verifyWrite || verifyReport ? ['FILE-00.001'] : [])}, from_input: false, input_exists: true,
       warning_files: Array.from({length: 45}, (_, i) => ${JSON.stringify('input\\IM.')} + String(i + 1).padStart(3, '0')) };
     throw Error('Unexpected mock IPC: ' + command);
   }
@@ -131,6 +150,55 @@ window.addEventListener('load', async () => {
   await delay(${verifyRecovery ? 600 : 2400});
   const panel = document.querySelector('.text-messages');
   const results = [];
+  if (${verifyReport}) {
+    try {
+      const audit = {};
+      const button = document.querySelector('.report-button');
+      document.querySelector('.menu-toggle').click(); await render();
+      if (${verifyLite}) {
+        audit.liteHidden = !button && !document.querySelector('.menu-report-button') && reportCaptures === 0 && reportSubmissions.length === 0;
+      } else {
+        const menuReport = document.querySelector('.menu-report-button');
+        audit.menuOrder = menuReport?.previousElementSibling?.textContent === 'ログ表示';
+        menuReport.click(); await delay(100); await render();
+        const dialog = document.querySelector('.report-dialog');
+        audit.menuClosedBeforeCapture = captureAfterMenuClosed && !document.querySelector('.menu-dropdown');
+        audit.preview = dialog.open && !!dialog.querySelector('.report-preview') && captureBeforeDialog;
+        const bounds = dialog.getBoundingClientRect();
+        audit.fits = bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+        const describe = text => { const input = dialog.querySelector('textarea'); input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); };
+        describe('SD書込後にエラーが出ました');
+        dialog.querySelector('[type="checkbox"]').click(); await render();
+        dialog.querySelector('[type="submit"]').click(); await delay(100); await render();
+        audit.savedOffline = dialog.textContent.includes('PC内に未送信として保存しました') && dialog.textContent.includes('mock-local-report');
+        audit.excluded = reportSubmissions[0].includeImage === false && reportSubmissions[0].token === 'capture-1';
+        [...dialog.querySelectorAll('button')].find(b => b.textContent.includes('未送信を再送')).click(); await delay(100); await render();
+        audit.retry = dialog.textContent.includes('送信完了') && reportPending === 0;
+        [...dialog.querySelectorAll('button')].find(b => b.textContent === '閉じる').click(); await render();
+        button.click(); await delay(100); await render();
+        audit.captureFailure = dialog.open && !dialog.querySelector('.report-preview') && dialog.textContent.includes('Mock capture failure');
+        describe('画像なしの報告'); await render();
+        dialog.querySelector('[type="submit"]').click(); await delay(100); await render();
+        audit.textOnly = reportSubmissions[1].includeImage === false && dialog.textContent.includes('送信完了');
+        [...dialog.querySelectorAll('button')].find(b => b.textContent === '閉じる').click(); await render();
+        button.click(); await delay(100); await render();
+        const before = reportSubmissions.length;
+        dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await render();
+        audit.cancelled = !dialog.open && reportSubmissions.length === before;
+        document.querySelector('.sd-write-button').click(); await delay(150); await render();
+        const sdDialog = document.querySelector('.write-dialog');
+        const reportFailure = sdDialog.querySelector('.report-sd-button');
+        if (!sdDialog.open || !reportFailure) throw Error('SD failure report button missing');
+        reportFailure.click(); await delay(100); await render();
+        audit.sdFailureReport = sdDialog.open && dialog.open && captureBeforeDialog;
+        dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await render();
+        audit.returnsToSdFailure = sdDialog.open && !dialog.open;
+        sdDialog.querySelector('.close-write').click();
+      }
+      document.body.dataset.panelAudit = JSON.stringify([{ report: audit }]);
+    } catch (error) { document.body.dataset.panelAudit = JSON.stringify([{ error: String(error.stack || error) }]); }
+    return;
+  }
   if (${verifyHistoryReset}) {
     const key = 'sddirecta-drop-history-v1';
     const button = document.querySelector('.history-reset');
@@ -639,6 +707,10 @@ try {
   console.log(JSON.stringify(results, null, 2));
   for (const result of results) {
     assert.equal(result.error, undefined, result.error);
+    if (result.report) {
+      for (const [key, value] of Object.entries(result.report)) assert.equal(value, true, key);
+      continue;
+    }
     if (result.historyReset) {
       for (const [key, value] of Object.entries(result.historyReset)) assert.equal(value, true, key);
       continue;

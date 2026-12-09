@@ -213,7 +213,7 @@ pub fn operation_label(name: &str) -> String {
     label.into()
 }
 
-fn jst_timestamp(ms: u128) -> String {
+pub(crate) fn jst_timestamp(ms: u128) -> String {
     let seconds = (ms / 1000) as i64 + 9 * 3600;
     let z = seconds / 86400 + 719468;
     let era = z / 146097;
@@ -227,7 +227,8 @@ fn jst_timestamp(ms: u128) -> String {
     year += if month <= 2 { 1 } else { 0 };
     let tod = seconds % 86400;
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}+09:00",
+        "{:02}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}+09:00",
+        year % 100,
         tod / 3600,
         tod / 60 % 60,
         tod % 60,
@@ -299,6 +300,7 @@ pub fn record(level: &str, message: &str) {
     if QUIET.with(|q| *q.borrow()) {
         return;
     }
+    if level == "ERROR" { crate::support::record("ERROR", message); }
     let context = CONTEXT.with(|c| c.borrow().clone());
     let operation = context
         .as_ref()
@@ -448,8 +450,8 @@ mod tests {
 
     #[test]
     fn jst_timestamps_include_date_rollover_and_milliseconds() {
-        assert_eq!(jst_timestamp(0), "1970-01-01T09:00:00.000+09:00");
-        assert_eq!(jst_timestamp(54_000_123), "1970-01-02T00:00:00.123+09:00");
+        assert_eq!(jst_timestamp(0), "70-01-01T09:00:00.000+09:00");
+        assert_eq!(jst_timestamp(54_000_123), "70-01-02T00:00:00.123+09:00");
     }
 
     #[test]
