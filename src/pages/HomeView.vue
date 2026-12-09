@@ -64,6 +64,51 @@ const historyPathDialog = ref<HTMLDialogElement | null>(null);
 const historyPathError = ref('');
 const historySettingsMenu = ref<HTMLDetailsElement | null>(null);
 const historyHelpDialog = ref<HTMLDialogElement | null>(null);
+const defaultLogFolder = String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`;
+const logFolderStorageKey = 'sddirecta-log-folder-v1';
+const logFolder = ref(defaultLogFolder);
+const logFolderDraft = ref('');
+const logFolderDialog = ref<HTMLDialogElement | null>(null);
+const logFolderError = ref('');
+
+function editLogFolder() {
+	if (disposed || closing.value || !logFolderDialog.value || logFolderDialog.value.open) return;
+	logFolderDraft.value = logFolder.value;
+	logFolderError.value = '';
+	logFolderDialog.value.showModal();
+}
+
+function cancelLogFolder() {
+	logFolderError.value = '';
+	logFolderDialog.value?.close();
+}
+
+function validatedLogFolder(value: string): string {
+	const folder = value.trim();
+	if (!folder || folder.length > 32768 || folder.includes('\0')) throw new Error('有効なログフォルダを入力してください。');
+	return folder;
+}
+
+function saveLogFolder() {
+	if (disposed || closing.value || !logFolderDialog.value?.open) return;
+	try {
+		const folder = validatedLogFolder(logFolderDraft.value);
+		localStorage.setItem(logFolderStorageKey, folder);
+		logFolder.value = folder;
+		cancelLogFolder();
+	} catch (error) {
+		logFolderError.value = `ログフォルダ設定を保存できませんでした: ${String(error)}`;
+	}
+}
+
+function restoreLogFolder() {
+	try {
+		const saved = localStorage.getItem(logFolderStorageKey);
+		if (saved !== null) logFolder.value = validatedLogFolder(saved);
+	} catch (error) {
+		void appendMessage({ text: `ログフォルダ設定を復元できないため初期設定を使用します: ${String(error)}`, warning: true });
+	}
+}
 
 function closeHistorySettingsMenu() {
 	if (historySettingsMenu.value) historySettingsMenu.value.open = false;
@@ -122,9 +167,44 @@ const historyGroups = computed(() => [
 const selectedHistoryId = ref<string | null>(null);
 const historyBusy = computed(() => initializing.value || writing.value || closing.value);
 const historyStorageError = ref('');
-let historyStorageBlocked = false;
+const historyStorageBlocked = ref(false);
+const historyResetDialog = ref<HTMLDialogElement | null>(null);
+const historyResetError = ref('');
 const historyClearDialog = ref<HTMLDialogElement | null>(null);
 let historyClearIds = new Set<string>();
+
+function requestHistoryReset() {
+	const dialog = historyResetDialog.value;
+	if (disposed || historyBusy.value || !historyStorageBlocked.value || !dialog || dialog.open) return;
+	historyResetError.value = '';
+	dialog.showModal();
+}
+
+function cancelHistoryReset() {
+	historyResetError.value = '';
+	historyResetDialog.value?.close();
+}
+
+function confirmHistoryReset() {
+	if (disposed || historyBusy.value || !historyStorageBlocked.value || !historyResetDialog.value?.open) return;
+	try {
+		// Keep the original bytes under a unique key before replacing unreadable history.
+		const raw = localStorage.getItem(dropHistoryStorageKey);
+		if (raw !== null) localStorage.setItem(`${dropHistoryStorageKey}-backup-${crypto.randomUUID()}`, raw);
+		localStorage.setItem(dropHistoryStorageKey, JSON.stringify({ version: 1, entries: [] } satisfies DropHistoryState));
+	} catch (error) {
+		historyResetError.value = `履歴を初期化できませんでした。履歴の保存停止を継続します: ${String(error)}`;
+		void appendMessage({ text: historyResetError.value, warning: true });
+		return;
+	}
+	dropHistory.value = [];
+	selectedHistoryId.value = null;
+	historyStorageBlocked.value = false;
+	historyStorageError.value = '';
+	cancelHistoryReset();
+	showNotice('履歴を初期化しました');
+	void appendMessage('履歴を初期化し、履歴の保存を再開しました。');
+}
 
 function requestHistoryClear() {
 	const dialog = historyClearDialog.value;
@@ -158,14 +238,14 @@ function restoreDropHistory() {
 		if (raw !== null) dropHistory.value = parseDropHistoryState(raw).entries;
 	} catch (error) {
 		// Preserve unreadable data for recovery; new entries stay in memory this session.
-		historyStorageBlocked = true;
+		historyStorageBlocked.value = true;
 		historyStorageError.value = `履歴を復元できませんでした。元データを保護するため、今回の履歴は保存しません: ${String(error)}`;
 		void appendMessage({ text: historyStorageError.value, warning: true });
 	}
 }
 
 function saveDropHistory() {
-	if (historyStorageBlocked) return;
+	if (historyStorageBlocked.value) return;
 	try {
 		localStorage.setItem(dropHistoryStorageKey, JSON.stringify({ version: 1, entries: dropHistory.value } satisfies DropHistoryState));
 		historyStorageError.value = '';
@@ -705,6 +785,7 @@ onMounted(async () => {
 	await initializeEdition();
 	if (disposed) return;
 	if (features.value.optionPanel) {
+        restoreLogFolder();
         restoreHistoryPathRules();
         restoreOptionTab();
     }
@@ -1666,7 +1747,10 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 				<div id="panel_footer" class="panel_footer" :class="{ 'drop-unavailable': initializing || writing || closing }" role="status">
 					<div class="drop-hint"><svg v-if="!initializing && !writing && !closing" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h9l5 5v5M14 3v6h5M18 15v8m-4-4h8"/></svg><span>{{ closing ? '終了処理中：SD操作プロセスの終了を確認しています' : writing ? 'SD処理中：ドライブ・対象フォルダーの変更と再読込はできません' : dragging ? 'ドロップして対象フォルダーを変更' : checkingSourceAccess ? 'フォルダーにアクセスしています…（最大2秒）' : initializing ? '対象フォルダーを読込中…' : 'ファイル・フォルダーをドロップ' }}</span></div>
 					<div v-if="transientNotice" class="path-error">{{ transientNotice }}</div>
-						<div v-if="historyStorageError" class="path-error" role="alert">{{ historyStorageError }}</div>
+					<div v-if="historyStorageError" class="path-error history-storage-error" role="alert">
+						<span>{{ historyStorageError }}</span>
+						<button v-if="historyStorageBlocked" type="button" class="history-reset" :disabled="historyBusy" @click="requestHistoryReset">履歴を初期化</button>
+					</div>
 				</div>
 			</div>
 			<div v-if="features.optionPanel" id="resizer3" class="resizer resizer-horizontal" @pointerdown="resizeOptions"></div>
@@ -1679,12 +1763,13 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 						:aria-controls="`option-panel-${tab.id}`" :tabindex="activeOptionTab === tab.id ? 0 : -1"
 						@click="selectOptionTab(tab.id)" @keydown="navigateOptionTab($event, index)">{{ tab.label }}</button>
 				</div>
-				<details v-if="activeOptionTab === 'history'" ref="historySettingsMenu" class="history-settings"
+				<details ref="historySettingsMenu" class="history-settings"
 					@keydown.esc.stop.prevent="closeHistorySettingsMenu(); ($event.currentTarget as HTMLElement).querySelector('summary')?.focus()"
 					@focusout="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node | null) && closeHistorySettingsMenu()">
-					<summary title="履歴の設定" aria-label="履歴の設定"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-.6 2.4-2 .9-2.2-.7-2 3.4 1.7 1.7v2.6L2.2 15l2 3.4 2.2-.7 2 .9L9 21h4l.6-2.4 2-.9 2.2.7 2-3.4-1.7-1.7v-2.6L19.8 9l-2-3.4-2.2.7-2-.9L13 3Z"/><circle cx="11" cy="12" r="3"/></svg></summary>
+					<summary title="設定" aria-label="設定"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-.6 2.4-2 .9-2.2-.7-2 3.4 1.7 1.7v2.6L2.2 15l2 3.4 2.2-.7 2 .9L9 21h4l.6-2.4 2-.9 2.2.7 2-3.4-1.7-1.7v-2.6L19.8 9l-2-3.4-2.2.7-2-.9L13 3Z"/><circle cx="11" cy="12" r="3"/></svg></summary>
 					<div class="history-settings-menu">
 						<button type="button" :disabled="closing" @click="closeHistorySettingsMenu(); editHistoryPathRules()">パスの省略設定…</button>
+						<button type="button" :disabled="closing" @click="closeHistorySettingsMenu(); editLogFolder()">ログフォルダ設定…</button>
 						<button type="button" @click="closeHistorySettingsMenu(); historyHelpDialog?.showModal()">操作方法</button>
 						<button type="button" class="history-settings-clear" :disabled="closing || !historyGroups[1].entries.length" @click="closeHistorySettingsMenu(); requestHistoryClear()">履歴をクリア…</button>
 					</div>
@@ -1754,6 +1839,19 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 			</section>
 		</div>
 	</div>
+	<dialog v-if="features.optionPanel" ref="logFolderDialog" class="history-clear-dialog log-folder-dialog" aria-labelledby="log-folder-title"
+		@cancel.prevent="cancelLogFolder">
+		<form @submit.prevent="saveLogFolder">
+			<h2 id="log-folder-title">ログフォルダ設定</h2>
+			<label for="log-folder-path">ログフォルダ</label>
+			<input id="log-folder-path" v-model="logFolderDraft" type="text" required maxlength="32768" autofocus :disabled="closing" spellcheck="false" autocomplete="off">
+			<p v-if="logFolderError" class="path-error" role="alert">{{ logFolderError }}</p>
+			<div class="history-clear-actions">
+				<button type="button" @click="cancelLogFolder">キャンセル</button>
+				<button type="submit" :disabled="closing">保存</button>
+			</div>
+		</form>
+	</dialog>
 	<dialog v-if="features.optionPanel" ref="historyHelpDialog" class="history-clear-dialog" aria-labelledby="history-help-title">
 		<h2 id="history-help-title">履歴の操作方法</h2>
 		<p>パスをダブルクリック、または選択してEnterで再読込します。</p>
@@ -1803,6 +1901,17 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 		<div class="history-clear-actions">
 			<button type="button" autofocus @click="cancelHistoryClear">キャンセル</button>
 			<button type="button" class="history-clear-confirm" :disabled="closing" @click="confirmHistoryClear">削除する</button>
+		</div>
+	</dialog>
+	<dialog ref="historyResetDialog" class="history-clear-dialog" aria-labelledby="history-reset-title"
+		aria-describedby="history-reset-description" @cancel.prevent="cancelHistoryReset">
+		<h2 id="history-reset-title">履歴を初期化</h2>
+		<p id="history-reset-description">保存済みの履歴・お気に入りと、今回の起動中に追加した履歴をすべて初期化します。元のファイルやフォルダーは削除されません。</p>
+		<p>読込できなかった保存データは、調査用にアプリ内の別の保存領域へ退避します。初期化後は履歴の保存を再開します。</p>
+		<p v-if="historyResetError" class="path-error" role="alert">{{ historyResetError }}</p>
+		<div class="history-clear-actions">
+			<button type="button" autofocus @click="cancelHistoryReset">キャンセル</button>
+			<button type="button" class="history-clear-confirm" :disabled="historyBusy" @click="confirmHistoryReset">初期化する</button>
 		</div>
 	</dialog>
 	<dialog ref="writeDialog" class="write-dialog" aria-labelledby="write-title" @cancel.prevent="closeWriteDialog">
@@ -2009,10 +2118,17 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 .history-path-label { flex-shrink: 0; max-width: 30%; overflow: hidden; text-overflow: ellipsis; color: inherit; }
 .history-clear-dialog { max-width: min(440px, calc(100vw - 32px)); padding: 16px; border: 1px solid #d7e5f5; border-radius: 7px; color: #26364d; font: 12px/1.6 'Yu Gothic UI', Meiryo, sans-serif; }
 .history-clear-dialog::backdrop { background: #0005; }
+.history-clear-dialog.log-folder-dialog { width: min(680px, calc(100vw - 32px)); max-width: none; box-sizing: border-box; }
+.log-folder-dialog label { display: block; margin-bottom: 4px; }
+.log-folder-dialog input { width: 100%; min-width: 0; box-sizing: border-box; padding: 6px; border: 1px solid #b8c9df; border-radius: 3px; font: inherit; }
 .history-clear-dialog h2 { margin: 0 0 10px; font-size: 15px; }
 .history-clear-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .history-clear-actions button { padding: 4px 12px; border: 1px solid #d7e5f5; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
 .history-clear-actions .history-clear-confirm { color: #a74444; border-color: #e5c4c4; }
+.history-storage-error { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.history-storage-error > span { min-width: 0; overflow-wrap: anywhere; }
+.history-reset { flex-shrink: 0; padding: 2px 8px; border: 1px solid #e5c4c4; border-radius: 4px; background: #fff; color: #a74444; font: inherit; cursor: pointer; }
+.history-reset:focus-visible { outline: 2px solid #2875d9; outline-offset: 1px; }
 .history-clear:focus-visible, .history-clear-actions button:focus-visible { outline: 2px solid #2875d9; outline-offset: 1px; }
 .history-section { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .history-favorites { flex: 0 1 auto; max-height: min(160px, 40%); border-bottom: 1px solid #d7e5f5; }

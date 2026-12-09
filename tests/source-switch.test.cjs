@@ -73,6 +73,8 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
       selectFolder, selectedFolder, folderNodes, visibleFolders, toggleFolder, pathList, saveFolderState, restoreFolderState, dropHistory, historyRows, historyGroups, historyStorageError,
       selectRegisteredFolder, selectHistory, reopenHistory, selectedHistoryId, historyBusy, activeOptionTab, copyHistoryPath, toggleHistoryFavorite, deleteHistory,
       historyClearDialog, requestHistoryClear, cancelHistoryClear, confirmHistoryClear,
+      logFolder, logFolderDraft, logFolderDialog, logFolderError, editLogFolder, cancelLogFolder, saveLogFolder,
+      historyStorageBlocked, historyResetDialog, historyResetError, requestHistoryReset, cancelHistoryReset, confirmHistoryReset,
       historyPathRules, historyPathDraft, historyPathDialog, historyPathError, displayHistoryPath, editHistoryPathRules, cancelHistoryPathRules, saveHistoryPathRules, restoreHistoryPathRules, closing,
       selectOptionTab, refreshOutputFiles, outputFiles, outputDirectory, outputError, outputLoading,
       generalFiles, directoryFilesLoading, directoryFilesError, refreshDirectoryFiles,
@@ -2276,6 +2278,55 @@ test('history clear preserves previous storage on failure and can save an empty 
   next.unmount();
 });
 
+test('log folder settings default to the shared folder and save, cancel and restore independently', async () => {
+  const storage = historyStorage();
+  const ui = view(backend(), performance, Date, storage);
+  await ui.mount();
+  assert.equal(ui.logFolder.value, String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`);
+  ui.logFolderDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  ui.editLogFolder();
+  assert.equal(ui.logFolderDraft.value, ui.logFolder.value);
+  ui.logFolderDraft.value = 'C:\\cancelled';
+  ui.cancelLogFolder();
+  assert.equal(storage.getItem('sddirecta-log-folder-v1'), null);
+  ui.editLogFolder();
+  assert.equal(ui.logFolderDraft.value, ui.logFolder.value);
+  ui.logFolderDraft.value = '  C:\\reports  ';
+  ui.saveLogFolder();
+  assert.equal(ui.logFolderDialog.value.open, false);
+  assert.equal(storage.getItem('sddirecta-log-folder-v1'), 'C:\\reports');
+  ui.unmount();
+  const next = view(backend(), performance, Date, storage);
+  await next.mount();
+  assert.equal(next.logFolder.value, 'C:\\reports');
+  next.unmount();
+});
+
+test('log folder settings preserve the previous value on invalid input or storage failure', async () => {
+  const storage = historyStorage();
+  storage.setItem('sddirecta-log-folder-v1', 'C:\\existing');
+  const ui = view(backend(), performance, Date, storage);
+  await ui.mount();
+  ui.logFolderDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  ui.editLogFolder();
+  ui.logFolderDraft.value = '   ';
+  ui.saveLogFolder();
+  assert.match(ui.logFolderError.value, /有効なログフォルダ/);
+  assert.equal(ui.logFolderDialog.value.open, true);
+  ui.logFolderDraft.value = 'C:\\new';
+  storage.setItem = () => { throw Error('Write denied'); };
+  ui.saveLogFolder();
+  assert.match(ui.logFolderError.value, /Write denied/);
+  assert.equal(ui.logFolder.value, 'C:\\existing');
+  assert.equal(storage.getItem('sddirecta-log-folder-v1'), 'C:\\existing');
+  ui.unmount();
+  storage.getItem = () => { throw Error('Read denied'); };
+  const next = view(backend(), performance, Date, storage);
+  await next.mount();
+  assert.equal(next.logFolder.value, String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`);
+  next.unmount();
+});
+
 function historyStorage() {
   const values = new Map();
   return { values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
@@ -2460,6 +2511,113 @@ test('invalid or unreadable saved history is preserved while current drops still
     assert.equal(storage.values.get(key), raw);
     ui.unmount();
   }
+});
+
+test('history reset backs up original data, clears all history and resumes persistence in both editions', async () => {
+  for (const pro of [true, false]) {
+    const storage = historyStorage();
+    const key = 'sddirecta-drop-history-v1', raw = '{broken original history';
+    storage.setItem(key, raw);
+    const ui = view(backend(), performance, Date, storage, pro);
+    await ui.mount();
+    ui.drop(['C:\\current']);
+    await until(() => !ui.initializing.value);
+    ui.toggleHistoryFavorite(ui.dropHistory.value[0].id);
+    ui.selectHistory(ui.dropHistory.value[0].id);
+    const source = ui.sourceDirectory.value, files = ui.writeFiles.value;
+    ui.historyResetDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+    ui.requestHistoryReset();
+    ui.cancelHistoryReset();
+    assert.equal(storage.getItem(key), raw);
+    assert.equal(ui.dropHistory.value.length, 1);
+    assert.equal(ui.historyStorageBlocked.value, true);
+    ui.confirmHistoryReset(); // A closed dialog must not authorize reset.
+    assert.equal(storage.getItem(key), raw);
+    ui.requestHistoryReset();
+    ui.confirmHistoryReset();
+    assert.equal(ui.historyResetDialog.value.open, false);
+    assert.equal(ui.historyStorageError.value, '');
+    assert.equal(ui.historyStorageBlocked.value, false);
+    assert.deepEqual(ui.dropHistory.value, []);
+    assert.equal(ui.selectedHistoryId.value, null);
+    assert.equal(ui.sourceDirectory.value, source);
+    assert.deepEqual(ui.writeFiles.value, files);
+    assert.deepEqual(JSON.parse(storage.getItem(key)), { version: 1, entries: [] });
+    const backups = [...storage.values].filter(([name]) => name.startsWith(`${key}-backup-`));
+    assert.equal(backups.length, 1);
+    assert.equal(backups[0][1], raw);
+    ui.drop(['C:\\after-reset']);
+    await until(() => !ui.initializing.value);
+    assert.equal(JSON.parse(storage.getItem(key)).entries.length, 1);
+    ui.unmount();
+    const next = view(backend(), performance, Date, storage, pro);
+    await next.mount();
+    assert.equal(next.historyStorageError.value, '');
+    assert.deepEqual(next.dropHistory.value[0].paths, ['C:\\after-reset']);
+    next.unmount();
+  }
+});
+
+test('failed history reset preserves the original data and memory and allows retry', async () => {
+  for (const failure of ['read', 'backup', 'reset']) {
+    const storage = historyStorage(), key = 'sddirecta-drop-history-v1', raw = '{broken';
+    storage.setItem(key, raw);
+    const ui = view(backend(), performance, Date, storage);
+    await ui.mount();
+    ui.drop(['C:\\current']);
+    await until(() => !ui.initializing.value);
+    const entries = structuredClone(ui.dropHistory.value);
+    const read = storage.getItem, write = storage.setItem;
+    storage.getItem = name => { if (failure === 'read' && name === key) throw Error('Read denied'); return read(name); };
+    storage.setItem = (name, value) => {
+      if (failure === 'backup' && name.startsWith(`${key}-backup-`) || failure === 'reset' && name === key) throw Error('Write denied');
+      write(name, value);
+    };
+    ui.historyResetDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+    ui.requestHistoryReset();
+    ui.confirmHistoryReset();
+    assert.equal(ui.historyResetDialog.value.open, true);
+    assert.match(ui.historyResetError.value, /初期化できませんでした/);
+    assert.equal(ui.historyStorageBlocked.value, true);
+    assert.equal(storage.values.get(key), raw);
+    assert.deepEqual(ui.dropHistory.value, entries);
+    const previousBackups = [...storage.values].filter(([name]) => name.startsWith(`${key}-backup-`));
+    storage.getItem = read;
+    storage.setItem = write;
+    ui.confirmHistoryReset();
+    assert.equal(ui.historyStorageBlocked.value, false);
+    assert.equal(ui.historyResetError.value, '');
+    for (const [name, value] of previousBackups) assert.equal(storage.getItem(name), value);
+    ui.unmount();
+  }
+});
+
+test('history reset is restricted to restoration errors and idle active views', async () => {
+  const storage = historyStorage(), key = 'sddirecta-drop-history-v1';
+  storage.setItem(key, '{broken');
+  const ui = view(backend(), performance, Date, storage);
+  await ui.mount();
+  ui.historyResetDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  for (const busy of [ui.writing, ui.initializing, ui.closing]) {
+    busy.value = true;
+    ui.requestHistoryReset();
+    assert.equal(ui.historyResetDialog.value.open, false);
+    busy.value = false;
+    ui.requestHistoryReset();
+    busy.value = true;
+    ui.confirmHistoryReset();
+    assert.equal(storage.getItem(key), '{broken');
+    busy.value = false;
+    ui.cancelHistoryReset();
+  }
+  ui.historyStorageBlocked.value = false;
+  ui.requestHistoryReset();
+  assert.equal(ui.historyResetDialog.value.open, false);
+  ui.historyStorageBlocked.value = true;
+  ui.requestHistoryReset();
+  ui.unmount();
+  ui.confirmHistoryReset();
+  assert.equal(storage.getItem(key), '{broken');
 });
 
 test('history save failure preserves earlier data and retries the complete history on the next drop', async () => {

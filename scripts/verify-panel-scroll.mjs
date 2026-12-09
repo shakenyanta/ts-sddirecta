@@ -1,5 +1,5 @@
 // Render the built app in Chromium with mocked IPC. Never access an SD card.
-// Usage: node scripts/verify-panel-scroll.mjs [path-to-chrome-or-edge] [--ff] [--write] [--update] [--format] [--history] [--recovery]
+// Usage: node scripts/verify-panel-scroll.mjs [path-to-chrome-or-edge] [--ff] [--write] [--update] [--format] [--history] [--history-reset] [--lite] [--recovery]
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, mkdtemp } from 'node:fs/promises';
@@ -16,10 +16,12 @@ const verifyUnassigned = process.argv.includes('--unassigned');
 const verifyLite = process.argv.includes('--lite');
 const verifyRecovery = process.argv.includes('--recovery');
 const verifyHistory = process.argv.includes('--history');
+const verifyHistoryReset = process.argv.includes('--history-reset');
 const root = resolve('dist');
 const csv = await readFile('config/sdDirectaxs.csv', 'utf8');
 const bootstrap = `
 localStorage.setItem('sddirecta-selected-drive', 'H:');
+if (${verifyHistoryReset} && !sessionStorage.getItem('history-reset-done')) localStorage.setItem('sddirecta-drop-history-v1', '{broken history');
 const recoveryCases = ['write', 'read', 'ff', 'format', 'prepare', 'failed', 'done', 'race'];
 const recoveryIndex = Number(sessionStorage.getItem('recovery-index') || 0);
 const recoveryCase = recoveryCases[recoveryIndex];
@@ -129,6 +131,38 @@ window.addEventListener('load', async () => {
   await delay(${verifyRecovery ? 600 : 2400});
   const panel = document.querySelector('.text-messages');
   const results = [];
+  if (${verifyHistoryReset}) {
+    const key = 'sddirecta-drop-history-v1';
+    const button = document.querySelector('.history-reset');
+    if (sessionStorage.getItem('history-reset-done')) {
+      const audit = JSON.parse(sessionStorage.getItem('history-reset-done'));
+      audit.restored = !button && !document.querySelector('.history-storage-error');
+      document.body.dataset.panelAudit = JSON.stringify([{ historyReset: audit }]);
+      return;
+    }
+    const footer = document.querySelector('.panel_footer');
+    const audit = { inFooter: footer.contains(button), warning: footer.textContent.includes('履歴を復元できませんでした') };
+    button.click(); await render();
+    const dialog = document.querySelector('[aria-labelledby="history-reset-title"]');
+    const cancel = dialog.querySelector('[autofocus]');
+    audit.confirmation = dialog.open && dialog.textContent.includes('お気に入り') && dialog.textContent.includes('元のファイル');
+    audit.cancelFocused = document.activeElement === cancel;
+    audit.fits = dialog.getBoundingClientRect().right <= innerWidth && dialog.getBoundingClientRect().bottom <= innerHeight;
+    cancel.click(); await render();
+    audit.cancelled = !dialog.open && localStorage.getItem(key) === '{broken history';
+    button.click(); await render();
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await render();
+    audit.escCancelled = !dialog.open && localStorage.getItem(key) === '{broken history';
+    button.click(); await render();
+    dialog.querySelector('.history-clear-confirm').click(); await render();
+    audit.reset = !dialog.open && !document.querySelector('.history-reset') && !document.querySelector('.history-storage-error')
+      && JSON.parse(localStorage.getItem(key)).entries.length === 0;
+    const backups = Object.keys(localStorage).filter(name => name.startsWith(key + '-backup-'));
+    audit.backup = backups.length === 1 && localStorage.getItem(backups[0]) === '{broken history';
+    sessionStorage.setItem('history-reset-done', JSON.stringify(audit));
+    location.reload();
+    return;
+  }
   if (${verifyRecovery}) {
     try {
       const dialog = document.querySelector('.write-dialog');
@@ -605,6 +639,10 @@ try {
   console.log(JSON.stringify(results, null, 2));
   for (const result of results) {
     assert.equal(result.error, undefined, result.error);
+    if (result.historyReset) {
+      for (const [key, value] of Object.entries(result.historyReset)) assert.equal(value, true, key);
+      continue;
+    }
     if (result.recovery) {
       for (const key of ['lockedCorrectly', 'terminalShown', 'finished', 'noReplay', 'restored', 'ready', 'dismissed']) {
         assert.equal(result.recovery[key], true, result.recovery.case + ': ' + key);
