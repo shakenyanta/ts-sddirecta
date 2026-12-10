@@ -1433,6 +1433,30 @@ test('drop history records each accepted operation in both editions with origina
   }
 });
 
+test('empty drops leave history, saved data and current source unchanged in both editions', async () => {
+  for (const pro of [true, false]) {
+    const storage = historyStorage();
+    const ui = view(backend(), performance, Date, storage, pro);
+    await ui.mount();
+    ui.drop(['C:\\folder']);
+    await until(() => !ui.initializing.value);
+    const saved = storage.getItem('sddirecta-drop-history-v1');
+    ui.activeOptionTab.value = 'history';
+    ui.drop([]);
+    assert.equal(ui.dropHistory.value.length, 1);
+    assert.equal(storage.getItem('sddirecta-drop-history-v1'), saved);
+    assert.equal(ui.sourceDirectory.value, 'C:\\folder');
+    assert.equal(ui.activeOptionTab.value, 'history');
+    assert.equal(ui.initializing.value, false);
+    ui.unmount();
+    const next = view(backend(), performance, Date, storage, pro);
+    await next.mount();
+    assert.equal(next.historyStorageError.value, '');
+    assert.equal(next.dropHistory.value.length, 1);
+    next.unmount();
+  }
+});
+
 test('history rows sort newest first and break timestamp ties by receipt order without mutating records', () => {
   const ui = view(backend());
   assert.deepEqual(ui.historyRows.value, []);
@@ -2521,6 +2545,28 @@ test('invalid or unreadable saved history is preserved while current drops still
     assert.equal(ui.sourceDirectory.value, 'C:\\new');
     assert.equal(ui.dropHistory.value.length, 1);
     assert.equal(storage.values.get(key), raw);
+    ui.unmount();
+  }
+});
+
+test('history restore reports precise validation errors and preserves original data in both editions', async () => {
+  for (const pro of [true, false]) {
+    const storage = historyStorage();
+    const key = 'sddirecta-drop-history-v1';
+    const raw = JSON.stringify({ version: 1, entries: [{
+      id: '00000000-0000-4000-8000-000000000001', droppedAt: 1000, paths: [],
+    }] });
+    storage.setItem(key, raw);
+    const ui = view(backend(), performance, Date, storage, pro);
+    await ui.mount();
+    assert.match(ui.historyStorageError.value, /履歴1件目: pathsが空です/);
+    assert.equal(ui.historyStorageBlocked.value, true);
+    if (pro) assert.ok(ui.supportErrors.some(message => message.includes('履歴1件目: pathsが空です')));
+    else assert.deepEqual(ui.supportErrors, []);
+    ui.drop(['C:\\new']);
+    await until(() => !ui.initializing.value);
+    assert.equal(storage.getItem(key), raw);
+    assert.equal(ui.dropHistory.value.length, 1);
     ui.unmount();
   }
 });

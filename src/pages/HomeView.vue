@@ -886,6 +886,7 @@ onMounted(async () => {
 });
 
 function openSourcePaths(paths: string[], pathSource: 'drop' | 'paste' = 'drop') {
+	if (!paths.length) return;
 	// Record accepted operations before loading; failures remain in history.
 	dropHistory.value.push({ id: crypto.randomUUID(), droppedAt: Date.now(), paths: [...paths] });
 	setOptionTab('files');

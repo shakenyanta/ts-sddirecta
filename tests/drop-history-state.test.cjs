@@ -41,3 +41,30 @@ test('history schema accepts legacy and boolean favorite states but rejects malf
     assert.throws(() => parseDropHistoryState(JSON.stringify({ version: 1, entries: [{ ...entry, favorite }] })));
   }
 });
+
+test('history validation identifies record, field and reason without including stored values', () => {
+  const second = { ...entry, id: '00000000-0000-4000-8000-000000000002' };
+  for (const [change, reason] of [
+    [{ id: 'private-invalid-id' }, 'idがUUID形式ではありません'],
+    [{ id: entry.id }, 'idが前の履歴と重複しています'],
+    [{ droppedAt: 1.5 }, 'droppedAtが安全な整数ではありません'],
+    [{ droppedAt: -1 }, 'droppedAtが日時の有効範囲外です'],
+    [{ favorite: 'private-invalid-favorite' }, 'favoriteが真偽値ではありません'],
+    [{ paths: null }, 'pathsが配列ではありません'],
+    [{ paths: [] }, 'pathsが空です'],
+    [{ paths: ['C:\\private-path', 123] }, 'pathsの2番目が文字列ではありません'],
+    [{ paths: ['C:\\private-path', ''] }, 'pathsの2番目が空です'],
+    [{ paths: ['C:\\private-path', 'x'.repeat(32769)] }, 'pathsの2番目が32768文字を超えています'],
+    [{ paths: ['C:\\private-path', 'private\0path'] }, 'pathsの2番目にNUL文字が含まれています'],
+  ]) {
+    assert.throws(() => parseDropHistoryState(JSON.stringify({ version: 1, entries: [entry, { ...second, ...change }] })),
+      { message: `履歴2件目: ${reason}` });
+  }
+  for (const invalid of [null, [], 'private-record']) {
+    assert.throws(() => parseDropHistoryState(JSON.stringify({ version: 1, entries: [entry, invalid] })),
+      { message: '履歴2件目: レコードがオブジェクトではありません' });
+  }
+  assert.throws(() => parseDropHistoryState('{private-json'), { message: '履歴のJSON形式が不正です' });
+  assert.throws(() => parseDropHistoryState('{"version":2}'), { message: '履歴のversionが1ではありません' });
+  assert.throws(() => parseDropHistoryState('{"version":1,"entries":{}}'), { message: '履歴のentriesが配列ではありません' });
+});
