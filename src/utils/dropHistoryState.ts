@@ -12,6 +12,40 @@ export interface DropHistoryState {
 
 export const dropHistoryStorageKey = 'sddirecta-drop-history-v1';
 
+export interface DropHistoryDiagnostics {
+	status: 'missing' | 'valid' | 'invalid' | 'unavailable';
+	version: number | null;
+	entry_count: number | null;
+	error: string | null;
+}
+
+// Only report schema metadata and validator-generated reasons, never stored values.
+export function collectDropHistoryDiagnostics(
+	read: () => string | null = () => localStorage.getItem(dropHistoryStorageKey),
+): DropHistoryDiagnostics {
+	const diagnostic: DropHistoryDiagnostics = { status: 'missing', version: null, entry_count: null, error: null };
+	let raw;
+	try {
+		raw = read();
+	} catch {
+		return { ...diagnostic, status: 'unavailable', error: '履歴の保存領域を読み取れません' };
+	}
+	if (raw === null) return diagnostic;
+	try {
+		const state = JSON.parse(raw);
+		if (Number.isSafeInteger(state?.version)) diagnostic.version = state.version;
+		if (Array.isArray(state?.entries)) diagnostic.entry_count = state.entries.length;
+	} catch {
+		return { ...diagnostic, status: 'invalid', error: '履歴のJSON形式が不正です' };
+	}
+	try {
+		parseDropHistoryState(raw);
+		return { ...diagnostic, status: 'valid' };
+	} catch (error) {
+		return { ...diagnostic, status: 'invalid', error: (error as Error).message };
+	}
+}
+
 // Validate the whole document so damaged history is never silently discarded.
 export function parseDropHistoryState(raw: string): DropHistoryState {
 	let state;

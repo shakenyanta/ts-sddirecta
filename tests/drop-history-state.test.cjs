@@ -6,7 +6,7 @@ const bindings = {};
 new Function('exports', ts.transpileModule(readFileSync('src/utils/dropHistoryState.ts', 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText)(bindings);
-const { parseDropHistoryState } = bindings;
+const { parseDropHistoryState, collectDropHistoryDiagnostics } = bindings;
 const entry = { id: '00000000-0000-4000-8000-000000000001', droppedAt: 1794375128000,
   paths: ['C:\\案件 A\\FILE-AA.001', '\\\\server\\share\\FILE-BA.001'] };
 
@@ -67,4 +67,25 @@ test('history validation identifies record, field and reason without including s
   assert.throws(() => parseDropHistoryState('{private-json'), { message: '履歴のJSON形式が不正です' });
   assert.throws(() => parseDropHistoryState('{"version":2}'), { message: '履歴のversionが1ではありません' });
   assert.throws(() => parseDropHistoryState('{"version":1,"entries":{}}'), { message: '履歴のentriesが配列ではありません' });
+});
+
+test('history diagnostics distinguish missing, valid, invalid and unreadable storage without exposing records', () => {
+  for (const entries of [[], [entry]]) {
+    assert.deepEqual(collectDropHistoryDiagnostics(() => JSON.stringify({ version: 1, entries })),
+      { status: 'valid', version: 1, entry_count: entries.length, error: null });
+  }
+  assert.deepEqual(collectDropHistoryDiagnostics(() => null),
+    { status: 'missing', version: null, entry_count: null, error: null });
+  assert.deepEqual(collectDropHistoryDiagnostics(() => { throw Error('private-path'); }),
+    { status: 'unavailable', version: null, entry_count: null, error: '履歴の保存領域を読み取れません' });
+  for (const raw of ['{private-json', JSON.stringify({ version: 'private-version', entries: [entry] }),
+    JSON.stringify({ version: 2, entries: [] }), JSON.stringify({ version: 1, entries: {} }),
+    JSON.stringify({ version: 1, entries: [entry, { ...entry, paths: [] }] })]) {
+    const diagnostic = collectDropHistoryDiagnostics(() => raw);
+    assert.equal(diagnostic.status, 'invalid');
+    assert.throws(() => parseDropHistoryState(raw), { message: diagnostic.error });
+    assert.equal(JSON.stringify(diagnostic).includes('private'), false);
+    assert.equal(JSON.stringify(diagnostic).includes(entry.id), false);
+    assert.deepEqual(Object.keys(diagnostic), ['status', 'version', 'entry_count', 'error']);
+  }
 });

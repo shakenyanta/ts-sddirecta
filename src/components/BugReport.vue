@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
+import { collectDropHistoryDiagnostics, type DropHistoryDiagnostics } from '../utils/dropHistoryState';
 
 const props = defineProps<{ disabled: boolean; messages: string }>();
 const emit = defineEmits<{ notice: [text: string, warning: boolean] }>();
@@ -18,6 +19,7 @@ const result = ref<Delivery | null>(null);
 const retryNotice = ref('');
 let disposed = false;
 let capturedMessages = '';
+let capturedHistory: DropHistoryDiagnostics | null = null;
 
 async function refreshStatus() {
     const status = await invoke<Status>('get_reporting_status');
@@ -28,6 +30,7 @@ async function open() {
     error.value = ''; result.value = null; retryNotice.value = ''; description.value = '';
     capturing.value = true;
     capturedMessages = props.messages;
+    capturedHistory = collectDropHistoryDiagnostics();
     try {
         // Capture the app before opening any reporting UI.
         const captured = await invoke<Preview>('capture_report_preview');
@@ -52,12 +55,13 @@ async function focusSuccess() {
     if (result.value?.sent) dialog.value?.querySelector<HTMLButtonElement>('.report-ok')?.focus();
 }
 async function send() {
-    if (props.disabled || sending.value || !preview.value?.captured) return;
+    if (props.disabled || sending.value || !preview.value?.captured || !capturedHistory) return;
     sending.value = true; error.value = '';
     try {
         const delivery = await invoke<Delivery>('submit_bug_report', {
             token: preview.value.token, description: description.value,
             screenMessages: capturedMessages,
+            historyDiagnostics: capturedHistory,
         });
         result.value = delivery;
         emit('notice', delivery.sent ? `不具合報告を送信しました: ${delivery.id}` : `不具合報告をPC内に未送信として保存しました: ${delivery.id}`, !delivery.sent);

@@ -614,15 +614,37 @@ fn windows_version() -> String {
     )
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryStatus {
+    Missing,
+    Valid,
+    Invalid,
+    Unavailable,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryDiagnostics {
+    status: HistoryStatus,
+    version: Option<i64>,
+    entry_count: Option<usize>,
+    error: Option<String>,
+}
+
 #[tauri::command]
 pub async fn submit_bug_report(
     token: String,
     description: String,
     screen_messages: String,
+    history_diagnostics: HistoryDiagnostics,
 ) -> Result<Delivery, String> {
     require_pro()?;
     if description.len() > MAX_TEXT || screen_messages.len() > MAX_TEXT {
         return Err("説明文と画面メッセージは各64KB以内で入力してください".into());
+    }
+    if history_diagnostics.error.as_ref().is_some_and(|error| error.len() > 1024) {
+        return Err("履歴の診断情報が長すぎます".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let _submit = SUBMIT.try_lock().map_err(|_| "報告を保存中です")?;
@@ -630,7 +652,7 @@ pub async fn submit_bug_report(
         // cannot reuse a capture already consumed by a completed report.
         let capture = crate::app_capture::get(&token)?;
         let store = store()?;
-        let id = save_local_report(&store, &capture, &description, &screen_messages).map_err(
+        let id = save_local_report(&store, &capture, &description, &screen_messages, &history_diagnostics).map_err(
             |error| {
                 crate::diagnostics::record("ERROR", &format!("report local save failed: {error}"));
                 error
@@ -648,6 +670,7 @@ fn save_local_report(
     capture: &crate::app_capture::Capture,
     description: &str,
     screen_messages: &str,
+    history_diagnostics: &HistoryDiagnostics,
 ) -> Result<String, String> {
     let png = capture
         .png
@@ -703,6 +726,10 @@ fn save_local_report(
     )
     .map_err(|e| e.to_string())?;
     fs::write(log_dir.join("screen-messages.log"), screen_messages).map_err(|e| e.to_string())?;
+    fs::write(
+        log_dir.join("history-state.json"),
+        serde_json::to_vec_pretty(history_diagnostics).map_err(|e| e.to_string())?,
+    ).map_err(|e| e.to_string())?;
     let final_path = store.report_path(&id)?;
     if final_path.exists() {
         return Err("この報告は保存済みです。未送信を再送してください".into());
@@ -756,6 +783,15 @@ pub async fn open_local_reports() -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn history_diagnostics() -> HistoryDiagnostics {
+        HistoryDiagnostics {
+            status: HistoryStatus::Invalid,
+            version: Some(1),
+            entry_count: Some(2),
+            error: Some("履歴2件目: pathsが空です".into()),
+        }
+    }
+
     #[test]
     fn optional_description_reaches_capture_validation_but_oversized_text_is_rejected() {
         if require_pro().is_err() {
@@ -766,6 +802,7 @@ mod tests {
                 "missing-capture".into(),
                 description.into(),
                 String::new(),
+                history_diagnostics(),
             ))
             .err()
             .expect("missing capture must be rejected");
@@ -775,6 +812,7 @@ mod tests {
             "missing-capture".into(),
             "x".repeat(MAX_TEXT + 1),
             String::new(),
+            history_diagnostics(),
         ))
         .err()
         .expect("oversized text must be rejected");
@@ -840,7 +878,7 @@ mod tests {
         store.record("ERROR", "test error");
         {
             let capture = capture(true);
-            let id = save_local_report(&store, &capture, "症状と操作手順", "14:30 エラー").unwrap();
+            let id = save_local_report(&store, &capture, "症状と操作手順", "14:30 エラー", &history_diagnostics()).unwrap();
             let path = store.report_path(&id).unwrap();
             assert_eq!(
                 fs::read(path.join("screenshots/app.png")).unwrap(),
@@ -867,13 +905,20 @@ mod tests {
                 "14:30 エラー"
             );
             assert!(store.pending().unwrap().contains(&id));
-            assert!(save_local_report(&store, &capture, "duplicate", "").is_err());
+            let history: serde_json::Value = serde_json::from_slice(
+                &fs::read(path.join("logs/history-state.json")).unwrap(),
+            ).unwrap();
+            assert_eq!(history, serde_json::json!({
+                "status": "invalid", "version": 1, "entry_count": 2,
+                "error": "履歴2件目: pathsが空です",
+            }));
+            assert!(save_local_report(&store, &capture, "duplicate", "", &history_diagnostics()).is_err());
         }
     }
     #[test]
     fn missing_screenshot_prevents_local_save_and_transfer() {
         let (root, store) = fixture();
-        let error = save_local_report(&store, &capture(false), "", "").unwrap_err();
+        let error = save_local_report(&store, &capture(false), "", "", &history_diagnostics()).unwrap_err();
         assert!(error.contains("報告画面を開き直してください"));
         assert!(!store.root().join("reports").exists());
         // Old pending reports without an image must be retained, not sent.
@@ -890,7 +935,7 @@ mod tests {
     #[test]
     fn failed_delivery_preserves_report_and_retry_publishes_one_complete_folder() {
         let (root, store) = fixture();
-        let id = save_local_report(&store, &capture(true), "送信テスト", "").unwrap();
+        let id = save_local_report(&store, &capture(true), "送信テスト", "", &history_diagnostics()).unwrap();
         let folder = store.folder().unwrap();
         fs::write(&folder, b"blocks directory creation").unwrap();
         let failed = store.deliver(&id);
@@ -912,6 +957,10 @@ mod tests {
             .join("screenshots/app.png")
             .is_file());
         assert!(store.deliver(&id).sent);
+        assert_eq!(
+            fs::read(Path::new(&sent.destination).join("logs/history-state.json")).unwrap(),
+            fs::read(store.report_path(&id).unwrap().join("logs/history-state.json")).unwrap(),
+        );
         assert_eq!(
             fs::read_dir(Path::new(&sent.destination).parent().unwrap())
                 .unwrap()
