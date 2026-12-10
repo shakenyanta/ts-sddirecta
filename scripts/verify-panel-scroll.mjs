@@ -2,7 +2,7 @@
 // Usage: node scripts/verify-panel-scroll.mjs [path-to-chrome-or-edge] [--ff] [--write] [--update] [--format] [--history] [--history-reset] [--report] [--lite] [--recovery]
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { readFile, mkdtemp } from 'node:fs/promises';
+import { readFile, mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, extname } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -18,6 +18,8 @@ const verifyRecovery = process.argv.includes('--recovery');
 const verifyHistory = process.argv.includes('--history');
 const verifyHistoryReset = process.argv.includes('--history-reset');
 const verifyReport = process.argv.includes('--report');
+const verifyReportManagement = process.argv.includes('--report-management');
+const reportManagementEnabled = verifyReportManagement && !verifyLite && !process.argv.includes('--no-report-management');
 const root = resolve('dist');
 const csv = await readFile('config/sdDirectaxs.csv', 'utf8');
 const bootstrap = `
@@ -49,6 +51,21 @@ let historyResolveDelay = 0;
 const copiedHistoryPaths = [];
 let historyClipboardFails = false;
 let reportingFolder = localStorage.getItem('mock-report-folder') || ${JSON.stringify(String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`)};
+let monitorInterval = Number(localStorage.getItem('mock-monitor-interval') || 1);
+let scanCalls = 0, readCalls = 0, scanFails = false;
+let reportPoll;
+if (${verifyReportManagement}) {
+  const originalSetTimeout = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms, ...args) => {
+    if ([60000, 600000, 3600000, 86400000].includes(ms)) reportPoll = () => fn(...args);
+    return originalSetTimeout(fn, ms, ...args);
+  };
+}
+const managedReports = [
+  { key: 'new-bug', pc: '開発PC01', category: 'bug', created_at: '2026/12/10 14:30:00', read: false },
+  { key: 'new-request', pc: '開発PC02', category: 'request', created_at: '2026/12/10 13:15:00', read: false },
+  { key: 'old-other', pc: '開発PC03', category: 'other', created_at: '2026/12/09 10:00:00', read: true }
+];
 let reportCaptures = 0, reportPending = 0, reportSubmissions = [], captureBeforeDialog = true, captureAfterMenuClosed = true;
 let finishReportSubmission;
 if (${verifyHistory}) Object.defineProperty(navigator, 'clipboard', { value: {
@@ -61,8 +78,11 @@ window.__TAURI_INTERNALS__ = {
   metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
   transformCallback(fn) { const id = next++; callbacks.set(id, fn); return id; },
   async invoke(command, args = {}) {
-    if (command === 'get_reporting_status') return { folder: reportingFolder, pending: reportPending, local_folder: 'mock-local-reports' };
-    if (command === 'set_reporting_folder') { reportingFolder = args.folder; localStorage.setItem('mock-report-folder', args.folder); return; }
+    if (command === 'get_report_management_access') return { enabled: ${reportManagementEnabled}, warning: null };
+    if (command === 'scan_reports') { scanCalls++; if (scanFails) throw Error('Mock share offline'); return structuredClone(managedReports); }
+    if (command === 'set_report_read') { readCalls++; managedReports.find(row => row.key === args.key).read = args.read; return; }
+    if (command === 'get_reporting_status') return { folder: reportingFolder, pending: reportPending, local_folder: 'mock-local-reports', monitor_interval_minutes: monitorInterval };
+    if (command === 'set_reporting_folder') { reportingFolder = args.folder; localStorage.setItem('mock-report-folder', args.folder); if (args.monitorIntervalMinutes !== undefined) { monitorInterval = args.monitorIntervalMinutes; localStorage.setItem('mock-monitor-interval', monitorInterval); } return; }
     if (command === 'record_support_error' || command === 'discard_report_capture' || command === 'open_local_reports') return;
     if (command === 'capture_report_preview') {
       captureBeforeDialog &&= !document.querySelector('.report-dialog').open;
@@ -151,6 +171,62 @@ window.addEventListener('load', async () => {
   await delay(${verifyRecovery ? 600 : 2400});
   const panel = document.querySelector('.text-messages');
   const results = [];
+  if (${verifyReportManagement}) {
+    try {
+      const audit = {};
+      const openSettings = async () => {
+        document.querySelector('.history-settings summary').click(); await render();
+        [...document.querySelectorAll('.history-settings-menu button')].find(b => b.textContent.includes('ログフォルダ設定')).click(); await render();
+        return document.querySelector('.log-folder-dialog');
+      };
+      if (!${reportManagementEnabled}) {
+        audit.hidden = !document.querySelector('.report-list-button') && scanCalls === 0;
+        if (!${verifyLite}) {
+          const settings = await openSettings();
+          audit.settingHidden = !settings.querySelector('#report-monitor-interval');
+          settings.querySelector('button[type=button]').click();
+        }
+      } else {
+        audit.initialScan = scanCalls === 1;
+        audit.unreadBadge = document.querySelector('.report-badge')?.textContent === '2';
+        const badgeBounds = document.querySelector('.report-badge').getBoundingClientRect();
+        audit.badgeRound = badgeBounds.width === badgeBounds.height;
+        document.querySelector('.report-list-button').click(); await render();
+        const list = document.querySelector('.report-list-dialog');
+        audit.columns = [...list.querySelectorAll('th')].map(th => th.textContent).join(',') === 'PC名,報告タイプ,日時,未読／既読';
+        audit.rows = list.querySelectorAll('tbody tr').length === 3 && list.textContent.includes('不具合') && list.textContent.includes('要望') && list.textContent.includes('その他');
+        audit.openDoesNotMarkRead = readCalls === 0 && document.querySelector('.report-badge').textContent === '2';
+        list.querySelector('tbody button').click(); await delay(50); await render();
+        audit.markRead = readCalls === 1 && document.querySelector('.report-badge').textContent === '1';
+        scanFails = true;
+        reportPoll(); await delay(50); await render();
+        audit.offlineRetainsRows = list.querySelectorAll('tbody tr').length === 3 && document.querySelector('.report-badge').textContent === '1' && list.textContent.includes('Mock share offline');
+        scanFails = false;
+        reportPoll(); await delay(50); await render();
+        audit.recovered = !list.querySelector('.report-list-error') && list.querySelectorAll('tbody tr').length === 3;
+        list.querySelector('.report-list-back').click(); await render();
+        let settings = await openSettings();
+        let select = settings.querySelector('#report-monitor-interval');
+        audit.options = [...select.options].map(o => o.textContent).join(',') === '1分,10分,1時間,1日' && select.value === '1';
+        select.value = '60'; select.dispatchEvent(new Event('change', { bubbles: true })); await render();
+        settings.querySelector('button[type=button]').click(); await render();
+        settings = await openSettings(); select = settings.querySelector('#report-monitor-interval');
+        audit.cancelled = select.value === '1' && monitorInterval === 1;
+        for (const value of ['10', '60', '1440', '1']) {
+          select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); await render();
+          settings.querySelector('button[type=submit]').click(); await delay(50); await render();
+          if (monitorInterval !== Number(value)) throw Error('Interval was not saved: ' + value);
+          settings = await openSettings(); select = settings.querySelector('#report-monitor-interval');
+          if (select.value !== value) throw Error('Interval was not restored: ' + value);
+        }
+        audit.savedAllIntervals = true;
+        audit.fits = settings.getBoundingClientRect().right <= innerWidth && settings.getBoundingClientRect().bottom <= innerHeight;
+        // Keep the final settings dialog open for a screenshot from DevTools.
+      }
+      document.body.dataset.panelAudit = JSON.stringify([{ reportManagement: audit }]);
+    } catch (error) { document.body.dataset.panelAudit = JSON.stringify([{ error: String(error.stack || error) }]); }
+    return;
+  }
   if (${verifyReport}) {
     try {
       const audit = {};
@@ -733,11 +809,12 @@ try {
     const response = JSON.parse(event.data);
     if (response.id) { pending.get(response.id)?.(response); pending.delete(response.id); }
   };
-  const evaluate = expression => new Promise(resolve => {
+  const devtools = (method, params) => new Promise(resolve => {
     const id = ++sequence;
     pending.set(id, resolve);
-    socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+    socket.send(JSON.stringify({ id, method, params }));
   });
+  const evaluate = expression => devtools('Runtime.evaluate', { expression, returnByValue: true });
   let encoded;
   for (let i = 0; i < 120 && !encoded; i++) {
     const response = await evaluate('document.body.dataset.panelAudit');
@@ -747,8 +824,27 @@ try {
   assert.ok(encoded, 'Browser did not finish the panel audit');
   const results = JSON.parse(encoded);
   console.log(JSON.stringify(results, null, 2));
+  if (reportManagementEnabled) {
+    await mkdir('dist_test', { recursive: true });
+    const capture = async name => {
+      const shot = await devtools('Page.captureScreenshot', { format: 'png' });
+      assert.ok(shot.result?.data, 'Screenshot failed');
+      await writeFile(join('dist_test', name), Buffer.from(shot.result.data, 'base64'));
+    };
+    await capture('report-management-settings.png');
+    await evaluate("document.querySelector('.log-folder-dialog').close(); document.querySelector('.report-list-button').click()");
+    await delay(100);
+    await capture('report-management-list.png');
+    await evaluate("document.querySelector('.report-list-dialog').close()");
+    await delay(100);
+    await capture('report-management-main.png');
+  }
   for (const result of results) {
     assert.equal(result.error, undefined, result.error);
+    if (result.reportManagement) {
+      for (const [key, value] of Object.entries(result.reportManagement)) assert.equal(value, true, key);
+      continue;
+    }
     if (result.report) {
       for (const [key, value] of Object.entries(result.report)) assert.equal(value, true, key);
       continue;

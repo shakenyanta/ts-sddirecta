@@ -7,7 +7,8 @@ import SdMenu from '../components/SdMenu.vue';
 import OptionGrid from '../components/OptionGrid.vue';
 import FolderCombo from '../components/FolderCombo.vue';
 import BugReport from '../components/BugReport.vue';
-import { features, initializeEdition } from '../editions';
+import ReportMonitor from '../components/ReportMonitor.vue';
+import { features, initializeEdition, initializeReportManagement } from '../editions';
 import { folderPathAt, splitFolderPath } from '../utils/executablePath';
 import { folderTreeStorageKey, parseFolderTreeState, type FolderTreeState } from '../utils/folderTreeState';
 import { dropHistoryStorageKey, parseDropHistoryState, type DropHistoryEntry, type DropHistoryState } from '../utils/dropHistoryState';
@@ -70,6 +71,9 @@ const defaultLogFolder = String.raw`\\130.2.1.173\disk\保存ファイル\ソフ
 const logFolderStorageKey = 'sddirecta-log-folder-v1';
 const logFolder = ref(defaultLogFolder);
 const logFolderDraft = ref('');
+const monitorIntervalMinutes = ref(1);
+const monitorIntervalDraft = ref(1);
+const monitorIntervals = [{ value: 1, label: '1分' }, { value: 10, label: '10分' }, { value: 60, label: '1時間' }, { value: 1440, label: '1日' }];
 const logFolderDialog = ref<HTMLDialogElement | null>(null);
 const logFolderError = ref('');
 const logFolderSaving = ref(false);
@@ -78,6 +82,7 @@ const bugReport = ref<InstanceType<typeof BugReport> | null>(null);
 function editLogFolder() {
 	if (disposed || closing.value || !logFolderDialog.value || logFolderDialog.value.open) return;
 	logFolderDraft.value = logFolder.value;
+	monitorIntervalDraft.value = monitorIntervalMinutes.value;
 	logFolderError.value = '';
 	logFolderDialog.value.showModal();
 }
@@ -99,8 +104,9 @@ async function saveLogFolder() {
 	logFolderSaving.value = true;
 	try {
 		const folder = validatedLogFolder(logFolderDraft.value);
-		await invoke('set_reporting_folder', { folder });
+		await invoke('set_reporting_folder', { folder, ...(features.value.reportManagement ? { monitorIntervalMinutes: monitorIntervalDraft.value } : {}) });
 		logFolder.value = folder;
+		if (features.value.reportManagement) monitorIntervalMinutes.value = monitorIntervalDraft.value;
 		// Rust is authoritative; retire the earlier UI-only setting after migration.
 		try { localStorage.removeItem(logFolderStorageKey); } catch { /* The saved Rust setting is already durable. */ }
 		logFolderSaving.value = false;
@@ -118,8 +124,9 @@ async function restoreLogFolder() {
 			await invoke('set_reporting_folder', { folder });
 			try { localStorage.removeItem(logFolderStorageKey); } catch { /* Retry migration next startup. */ }
 		}
-		const status = await invoke<{ folder: string }>('get_reporting_status', { activate: true });
+		const status = await invoke<{ folder: string; monitor_interval_minutes: number }>('get_reporting_status', { activate: true });
 		logFolder.value = status.folder;
+		monitorIntervalMinutes.value = status.monitor_interval_minutes ?? 1;
 	} catch (error) {
 		void appendMessage({ text: `ログフォルダ設定を復元できないため初期設定を使用します: ${String(error)}`, warning: true });
 	}
@@ -803,6 +810,9 @@ onMounted(async () => {
 	if (features.value.optionPanel) {
         await restoreLogFolder();
         if (disposed) return;
+        const permissionWarning = await initializeReportManagement();
+        if (disposed) return;
+        if (permissionWarning) void appendMessage({ text: permissionWarning, warning: true });
         restoreHistoryPathRules();
         restoreOptionTab();
     }
@@ -1813,6 +1823,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 				<BugReport v-if="features.supportReports" ref="bugReport" :disabled="closing"
 					:messages="messages.map(message => `${message.time} ${message.text}`).join('\n').slice(-16000)"
 					@notice="(text, warning) => appendMessage(warning ? { text, warning: true } : text)" />
+				<ReportMonitor v-if="features.reportManagement" :folder="logFolder" :interval-minutes="monitorIntervalMinutes" :disabled="closing" />
 				<details ref="historySettingsMenu" class="history-settings"
 					@keydown.esc.stop.prevent="closeHistorySettingsMenu(); ($event.currentTarget as HTMLElement).querySelector('summary')?.focus()"
 					@focusout="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node | null) && closeHistorySettingsMenu()">
@@ -1895,6 +1906,12 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 			<h2 id="log-folder-title">ログフォルダ設定</h2>
 			<label for="log-folder-path">ログフォルダ</label>
 			<input id="log-folder-path" v-model="logFolderDraft" type="text" required maxlength="32768" autofocus :disabled="closing || logFolderSaving" spellcheck="false" autocomplete="off">
+			<div v-if="features.reportManagement" class="report-monitor-setting">
+				<label for="report-monitor-interval">報告監視周期</label>
+				<select id="report-monitor-interval" v-model="monitorIntervalDraft" :disabled="closing || logFolderSaving">
+					<option v-for="interval in monitorIntervals" :key="interval.value" :value="interval.value">{{ interval.label }}</option>
+				</select>
+			</div>
 			<p v-if="logFolderError" class="path-error" role="alert">{{ logFolderError }}</p>
 			<div class="history-clear-actions">
 				<button type="button" :disabled="logFolderSaving" @click="cancelLogFolder">キャンセル</button>
@@ -2169,9 +2186,11 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 .history-path-label { flex-shrink: 0; max-width: 30%; overflow: hidden; text-overflow: ellipsis; color: inherit; }
 .history-clear-dialog { max-width: min(440px, calc(100vw - 32px)); padding: 16px; border: 1px solid #d7e5f5; border-radius: 7px; color: #26364d; font: 12px/1.6 'Yu Gothic UI', Meiryo, sans-serif; }
 .history-clear-dialog::backdrop { background: #0005; }
-.history-clear-dialog.log-folder-dialog { width: min(680px, calc(100vw - 32px)); max-width: none; box-sizing: border-box; }
+.history-clear-dialog.log-folder-dialog { position: fixed; inset: 0; margin: auto; width: min(680px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); overflow: auto; box-sizing: border-box; }
 .log-folder-dialog label { display: block; margin-bottom: 4px; }
 .log-folder-dialog input { width: 100%; min-width: 0; box-sizing: border-box; padding: 6px; border: 1px solid #b8c9df; border-radius: 3px; font: inherit; }
+.report-monitor-setting { margin-top: 12px; }
+.report-monitor-setting select { min-width: 120px; padding: 6px; border: 1px solid #b8c9df; border-radius: 3px; background: white; font: inherit; }
 .history-clear-dialog h2 { margin: 0 0 10px; font-size: 15px; }
 .history-clear-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .history-clear-actions button { padding: 4px 12px; border: 1px solid #d7e5f5; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }

@@ -23,6 +23,8 @@ static SUBMIT: Mutex<()> = Mutex::new(());
 struct Settings {
     machine_id: String,
     folder: String,
+    #[serde(default)]
+    monitor_interval_minutes: crate::report_management::MonitorInterval,
 }
 struct Store {
     base: PathBuf,
@@ -86,6 +88,7 @@ pub struct Delivery {
 #[derive(Serialize)]
 pub struct Status {
     pub folder: String,
+    pub monitor_interval_minutes: crate::report_management::MonitorInterval,
     pub pending: usize,
     pub local_folder: String,
 }
@@ -129,14 +132,14 @@ fn date_parts(timestamp: &str) -> (String, String, String) {
     let time = timestamp[9..17].replace(':', "");
     (date[..2].to_owned(), date, time)
 }
-fn local_base() -> PathBuf {
+pub(crate) fn local_base() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("ts-sddirecta")
         .join("reporting")
 }
-fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("保存先がありません")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
@@ -189,6 +192,7 @@ fn store() -> Result<Arc<Store>, String> {
             let settings = Settings {
                 machine_id: new_id()?,
                 folder: DEFAULT_FOLDER.into(),
+                monitor_interval_minutes: Default::default(),
             };
             atomic_write(
                 &settings_path,
@@ -255,6 +259,9 @@ fn store() -> Result<Arc<Store>, String> {
         .map_err(|e| e.to_string())?;
     let _ = STORE.set(store.clone());
     Ok(store)
+}
+pub(crate) fn reporting_folder() -> Result<PathBuf, String> {
+    store()?.folder()
 }
 impl Store {
     fn root(&self) -> PathBuf {
@@ -545,8 +552,13 @@ pub async fn get_reporting_status(activate: Option<bool>) -> Result<Status, Stri
             store.transfers_enabled.store(true, Ordering::SeqCst);
             store.request_sync();
         }
+        let (folder, monitor_interval_minutes) = {
+            let settings = store.settings.lock().map_err(|e| e.to_string())?;
+            (settings.folder.clone(), settings.monitor_interval_minutes)
+        };
         Ok(Status {
-            folder: store.folder()?.to_string_lossy().into_owned(),
+            folder,
+            monitor_interval_minutes,
             pending: store.pending()?.len(),
             local_folder: store.root().to_string_lossy().into_owned(),
         })
@@ -555,7 +567,10 @@ pub async fn get_reporting_status(activate: Option<bool>) -> Result<Status, Stri
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub async fn set_reporting_folder(folder: String) -> Result<(), String> {
+pub async fn set_reporting_folder(folder: String, monitor_interval_minutes: Option<crate::report_management::MonitorInterval>) -> Result<(), String> {
+    if monitor_interval_minutes.is_some() {
+        crate::report_management::require_access()?;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let folder = valid_folder(&folder)?;
         let store = store()?;
@@ -563,6 +578,7 @@ pub async fn set_reporting_folder(folder: String) -> Result<(), String> {
         let next = Settings {
             machine_id: settings.machine_id.clone(),
             folder,
+            monitor_interval_minutes: monitor_interval_minutes.unwrap_or(settings.monitor_interval_minutes),
         };
         atomic_write(
             &store.base.join("settings.json"),
@@ -827,6 +843,22 @@ pub async fn open_local_reports() -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn older_settings_default_to_one_minute_and_invalid_intervals_are_rejected() {
+        let json = serde_json::json!({ "machine_id": "a".repeat(32), "folder": "C:\\reports" });
+        let settings: Settings = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(u32::from(settings.monitor_interval_minutes), 1);
+        for interval in [1, 10, 60, 1440] {
+            let mut updated = json.clone();
+            updated["monitor_interval_minutes"] = interval.into();
+            let settings: Settings = serde_json::from_value(updated).unwrap();
+            assert_eq!(serde_json::to_value(settings).unwrap()["monitor_interval_minutes"], interval);
+        }
+        let mut invalid = json;
+        invalid["monitor_interval_minutes"] = 5.into();
+        assert!(serde_json::from_value::<Settings>(invalid).is_err());
+    }
+
     fn history_diagnostics() -> HistoryDiagnostics {
         HistoryDiagnostics {
             status: HistoryStatus::Invalid,
@@ -905,6 +937,7 @@ mod tests {
             settings: Mutex::new(Settings {
                 machine_id: "12345678".repeat(4),
                 folder: root.path().join("shared").to_string_lossy().into_owned(),
+                monitor_interval_minutes: Default::default(),
             }),
             journal: Mutex::new(()),
             queue,

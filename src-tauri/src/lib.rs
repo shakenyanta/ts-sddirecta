@@ -6,6 +6,7 @@ fn greet(name: &str) -> String {
 
 mod diagnostics;
 mod support;
+mod report_management;
 mod app_capture;
 mod sd_session;
 mod webview_recovery;
@@ -803,6 +804,7 @@ async fn sd_verify_fill(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let edition = edition::current();
+    let report_management = report_management::get_report_management_access();
     portable_update::cleanup_completed_updates();
     tauri::Builder::default()
         .setup(move |app| {
@@ -813,7 +815,8 @@ pub fn run() {
             if let Err(error) = webview_recovery::init(app.handle()) { diagnostics::record("ERROR", &format!("native recovery host initialization failed: {error}")); }
             if let Some(window) = app.get_webview_window("main") {
                 webview_recovery::install(&window);
-                window.set_title(&format!("{} {}", app.package_info().name, edition.label()))?;
+                let permission_label = if report_management.enabled { " (report management)" } else { "" };
+                window.set_title(&format!("{} {}{}", app.package_info().name, edition.label(), permission_label))?;
                 if edition.edition == edition::Edition::Pro {
                     window.set_size(tauri::LogicalSize::new(1000.0, 600.0))?;
                 }
@@ -836,6 +839,9 @@ pub fn run() {
         })
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
+            report_management::get_report_management_access,
+            report_management::scan_reports,
+            report_management::set_report_read,
             support::get_reporting_status,
             support::set_reporting_folder,
             support::record_support_error,

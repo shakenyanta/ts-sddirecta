@@ -45,6 +45,7 @@ target/
 # ===========================
 # プロジェクト直下の実設定だけを除外。tools/pro-kit/のコピー用設定はGit管理する。
 /.config/edition.json
+/.config/permissions.json
 .env
 .env.local
 .env.*.local

@@ -66,6 +66,25 @@ test('lite, settings warnings, invalid responses and connection failures stay di
   assert.match(failed.editionError.value, /接続失敗/);
 });
 
+test('report management requires explicit Rust permission and stays disabled for lite or invalid responses', async () => {
+  for (const response of [{ enabled: true, warning: null }, { enabled: false, warning: null }, { enabled: false, warning: '設定不正' }, null, { enabled: 'true', warning: null }]) {
+    const module = editionModule(async command => command === 'get_edition'
+      ? { edition: 'pro', development: true, warning: null } : response);
+    await module.initializeEdition();
+    assert.equal(module.features.value.reportManagement, false);
+    const warning = await module.initializeReportManagement();
+    assert.equal(module.features.value.reportManagement, response?.enabled === true);
+    if (response === null || typeof response.enabled !== 'boolean' || response.warning) assert.ok(warning);
+  }
+  let permissionCalls = 0;
+  const lite = editionModule(async command => {
+    if (command === 'get_edition') return { edition: 'lite', development: true, warning: null };
+    permissionCalls++; return { enabled: true, warning: null };
+  });
+  await lite.initializeEdition(); await lite.initializeReportManagement();
+  assert.equal(permissionCalls, 0); assert.equal(lite.features.value.reportManagement, false);
+});
+
 test('lite launcher forwards args, scopes the override to its child, and returns exit status', () => {
   const directory = mkdtempSync(join(tmpdir(), 'sddirecta-launcher-'));
   const fakeNpm = join(directory, 'npm.cjs');

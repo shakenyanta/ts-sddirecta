@@ -31,6 +31,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
   const document = { querySelector: () => null };
   const bindings = {
     initializeEdition,
+    initializeReportManagement: async () => null,
     localStorage: storage ?? { getItem: () => null, setItem: () => {} },
     performance: clock,
     Date: DateClass,
