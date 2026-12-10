@@ -24,6 +24,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     .replace(/^import .*;\r?$/gm, '');
   let mount, unmount, listener, timer, copied, unlistened = false;
   const supportErrors = [];
+  const dropReceipts = [];
   const eventListeners = new Map();
   const keyListeners = new Set();
   const pasteListeners = new Set();
@@ -45,6 +46,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
       if (command === 'get_reporting_status') return Promise.resolve({ folder: storage?.getItem('__reporting-folder') ?? String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`, pending: 0, local_folder: '' });
       if (command === 'set_reporting_folder') { storage?.setItem('__reporting-folder', args.folder); return Promise.resolve(); }
       if (command === 'record_support_error') { supportErrors.push(args.message); return Promise.resolve(); }
+      if (command === 'record_drop_receipt') { dropReceipts.push(args); return Promise.resolve(); }
       if (command === 'get_sd_session') return Promise.resolve(null);
       if (['sd_session_restored', 'dismiss_sd_session'].includes(command)) return Promise.resolve();
       return invoke(command, args);
@@ -61,6 +63,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     setInterval: fn => { timer = fn; return 1; },
     clearInterval: () => { timer = undefined; },
     ...utility('src/utils/sdDirectCsv.ts'),
+    ...utility('src/utils/sourceAccess.ts'),
     ...utility('src/utils/executablePath.ts'),
     ...utility('src/utils/folderTreeState.ts'),
     ...utility('src/utils/dropHistoryState.ts'),
@@ -87,7 +90,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
   `)(...Object.values(bindings));
   // Tests that call handlers without mounting model an already connected, idle view.
   api.writing.value = false;
-  return { ...api, supportErrors, mount: () => { api.writing.value = true; return mount(); }, unmount: () => unmount(),
+  return { ...api, supportErrors, dropReceipts, mount: () => { api.writing.value = true; return mount(); }, unmount: () => unmount(),
     document,
     paste: (text, target = new PasteTarget(), defaultPrevented = false) => {
       const event = { target, defaultPrevented, clipboardData: { getData: type => type === 'text/plain' ? text : '' },
@@ -1448,6 +1451,9 @@ test('empty drops leave history, saved data and current source unchanged in both
     assert.equal(ui.sourceDirectory.value, 'C:\\folder');
     assert.equal(ui.activeOptionTab.value, 'history');
     assert.equal(ui.initializing.value, false);
+    assert.match(ui.transientNotice.value, /パスを取得できません/);
+    assert.ok(ui.messages.value.some(message => message.warning && message.text.includes('もう一度ドロップ')));
+    assert.equal(ui.dropReceipts.at(-1).status, 'empty');
     ui.unmount();
     const next = view(backend(), performance, Date, storage, pro);
     await next.mount();
@@ -1513,6 +1519,7 @@ test('drop history excludes drops blocked by SD work, shutdown or a disposed vie
   ui.unmount();
   ui.drop(['C:\\disposed']);
   assert.deepEqual(ui.dropHistory.value, []);
+  assert.deepEqual(ui.dropReceipts.map(receipt => receipt.status), ['ready', 'sd_busy', 'closing', 'disposed']);
 });
 
 test('registered folder selection loads files and rejects selection while busy or disposed', async () => {
@@ -1841,6 +1848,49 @@ test('history replay retains records and reports unavailable paths, CSV and matc
       /path missing|network unavailable|sdDirectaxs.csv無し|CSV unavailable|matching failed|書き込み対象ファイルはありません/);
     ui.unmount();
   }
+});
+
+test('transient source access retries once in both editions and keeps a single history entry', async () => {
+  for (const pro of [true, false]) {
+    let calls = 0;
+    const ui = view(backend({ resolve_drop_directory: ({ paths, timeoutMs }) => {
+      calls++;
+      assert.ok(timeoutMs > 0 && timeoutMs <= 2000);
+      if (calls === 1) throw { message: '一時的な共有違反', retryable: true };
+      return paths[0];
+    } }), performance, Date, undefined, pro);
+    await ui.mount();
+    ui.drop(['C:\\folder']);
+    assert.equal(ui.initializing.value, true);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await until(() => !ui.initializing.value);
+    assert.equal(calls, 2);
+    assert.equal(ui.sourceDirectory.value, 'C:\\folder');
+    assert.equal(ui.dropHistory.value.length, 1);
+    assert.ok(ui.messages.value.some(message => message.text.includes('再試行')));
+    assert.equal(ui.dropReceipts.at(-1).status, 'accepted');
+    ui.unmount();
+  }
+});
+
+test('a newer source prevents the previous pending retry from running', async () => {
+  const paths = [];
+  const ui = view(backend({ resolve_drop_directory: args => {
+    paths.push(args.paths[0]);
+    if (args.paths[0] === 'C:\\old') throw { message: 'temporary', retryable: true };
+    return args.paths[0];
+  } }));
+  await ui.mount();
+  ui.drop(['C:\\old']);
+  await until(() => ui.messages.value.some(message => message.text.includes('再試行')));
+  ui.drop(['C:\\new']);
+  await until(() => !ui.initializing.value);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.deepEqual(paths, ['C:\\old', 'C:\\new']);
+  assert.equal(ui.sourceDirectory.value, 'C:\\new');
+  assert.equal(ui.pathError.value, '');
+  assert.equal(ui.dropReceipts.at(-1).reading, true);
+  ui.unmount();
 });
 
 test('access timeout unlocks both editions, retains history and allows manual retry', async () => {

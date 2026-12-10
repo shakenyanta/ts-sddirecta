@@ -19,15 +19,15 @@ pub fn directory(path: Option<String>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn dropped_directory(paths: Vec<String>) -> Result<String, String> {
+pub fn dropped_directory(paths: Vec<String>) -> Result<String, crate::source_access::AccessError> {
     let mut selected = None;
     for path in paths {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err("絶対パスで指定してください".into());
         }
-        let path = fs::canonicalize(path).map_err(crate::source_access::access_error)?;
-        let metadata = fs::metadata(&path).map_err(crate::source_access::access_error)?;
+        let path = fs::canonicalize(path).map_err(crate::source_access::AccessError::from)?;
+        let metadata = fs::metadata(&path).map_err(crate::source_access::AccessError::from)?;
         let folder = if metadata.is_dir() {
             path
         } else if metadata.is_file() {

@@ -5,6 +5,37 @@ use std::{
 };
 
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, serde::Serialize)]
+pub struct AccessError {
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl From<String> for AccessError {
+    fn from(message: String) -> Self {
+        Self { message, retryable: false }
+    }
+}
+
+impl From<&str> for AccessError {
+    fn from(message: &str) -> Self { message.to_owned().into() }
+}
+
+impl std::fmt::Display for AccessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<std::io::Error> for AccessError {
+    fn from(error: std::io::Error) -> Self {
+        // Retry only completed calls with a known transient reason.
+        let retryable = matches!(error.raw_os_error(), Some(21 | 32 | 33 | 53 | 54 | 55 | 59 | 64 | 67 | 121 | 1231 | 1232))
+            || matches!(error.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
+        Self { message: access_error(error), retryable }
+    }
+}
 // Timed-out filesystem calls may still be waiting in Windows. Bound their number.
 const MAX_PENDING: usize = 4;
 static CHECKS: LazyLock<AccessChecks> = LazyLock::new(AccessChecks::default);
@@ -32,8 +63,8 @@ impl AccessChecks {
         &self,
         paths: Vec<String>,
         timeout: Duration,
-        check: impl FnOnce(Vec<String>) -> Result<String, String> + Send + 'static,
-    ) -> Result<String, String> {
+        check: impl FnOnce(Vec<String>) -> Result<String, AccessError> + Send + 'static,
+    ) -> Result<String, AccessError> {
         let mut pending = self.pending.lock().map_err(|e| e.to_string())?;
         if pending.contains(&paths) {
             return Err("このパスは前回のアクセス確認が応答待ちです。しばらく待ってから、もう一度お試しください".into());
@@ -59,20 +90,22 @@ impl AccessChecks {
             .map_err(|e| format!("アクセス確認を開始できませんでした: {e}"))?;
         match receiver.recv_timeout(timeout) {
             Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err("2秒以内にフォルダーへのアクセスを確認できませんでした（タイムアウト）。ネットワーク接続や共有先の状態を確認して、もう一度お試しください".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!("{}ミリ秒以内にフォルダーへのアクセスを確認できませんでした（タイムアウト）。ネットワーク接続や共有先の状態を確認して、もう一度お試しください", timeout.as_millis()).into()),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("アクセス確認処理が終了しました。もう一度お試しください".into()),
         }
     }
 }
 
-pub fn resolve(paths: Vec<String>) -> Result<String, String> {
+pub fn resolve(paths: Vec<String>, timeout_ms: Option<u64>) -> Result<String, AccessError> {
     let started = std::time::Instant::now();
-    let result = CHECKS.run(paths.clone(), ACCESS_TIMEOUT, |paths| {
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(ACCESS_TIMEOUT.as_millis() as u64).clamp(1, 2000));
+    crate::diagnostics::record("INFO", &format!("source access started path_count={} timeout_ms={}", paths.len(), timeout.as_millis()));
+    let result = CHECKS.run(paths.clone(), timeout, |paths| {
         let directory = crate::source_directory::dropped_directory(paths)?;
         // Metadata may be cached: also verify that the directory can be listed.
-        let mut entries = std::fs::read_dir(&directory).map_err(access_error)?;
+        let mut entries = std::fs::read_dir(&directory).map_err(AccessError::from)?;
         if let Some(entry) = entries.next() {
-            entry.map_err(access_error)?;
+            entry.map_err(AccessError::from)?;
         }
         Ok(directory)
     });
@@ -80,10 +113,12 @@ pub fn resolve(paths: Vec<String>) -> Result<String, String> {
         crate::diagnostics::record(
             "WARN",
             &format!(
-                "source access failed paths={paths:?} elapsed_ms={} error={error}",
-                started.elapsed().as_millis()
+                "source access failed paths={paths:?} elapsed_ms={} retryable={} error={error}",
+                started.elapsed().as_millis(), error.retryable
             ),
         );
+    } else {
+        crate::diagnostics::record("INFO", &format!("source access completed path_count={} elapsed_ms={}", paths.len(), started.elapsed().as_millis()));
     }
     result
 }
@@ -119,7 +154,7 @@ mod tests {
         assert_eq!(
             checks
                 .run(paths, ACCESS_TIMEOUT, |_| Err("denied".into()))
-                .unwrap_err(),
+                .unwrap_err().message,
             "denied"
         );
         assert!(checks.pending.lock().unwrap().is_empty());
@@ -142,12 +177,13 @@ mod tests {
                     Ok("late result".into())
                 })
                 .unwrap_err();
-            assert!(error.contains("タイムアウト"));
+            assert!(error.message.contains("タイムアウト"));
+            assert!(!error.retryable);
             assert!(started.elapsed() < Duration::from_secs(1));
             assert!(checks
                 .run(paths, ACCESS_TIMEOUT, |_| panic!("duplicate check started"))
                 .unwrap_err()
-                .contains("前回"));
+                .message.contains("前回"));
             releases.push(release);
             completed.push(finish);
         }
@@ -156,7 +192,7 @@ mod tests {
                 "too many workers"
             ))
             .unwrap_err()
-            .contains("応答待ち"));
+            .message.contains("応答待ち"));
         for release in releases {
             release.send(()).unwrap();
         }
@@ -182,20 +218,31 @@ mod tests {
     fn real_paths_and_error_reasons() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().to_str().unwrap().to_owned();
-        assert!(resolve(vec![path.clone()]).is_ok());
+        assert!(resolve(vec![path.clone()], None).is_ok());
         let file = root.path().join("file.txt");
         std::fs::write(&file, b"test").unwrap();
         assert_eq!(
-            resolve(vec![file.to_str().unwrap().into()]).unwrap(),
-            resolve(vec![path]).unwrap()
+            resolve(vec![file.to_str().unwrap().into()], None).unwrap(),
+            resolve(vec![path], None).unwrap()
         );
         assert!(
-            resolve(vec![root.path().join("missing").to_str().unwrap().into()])
+            resolve(vec![root.path().join("missing").to_str().unwrap().into()], None)
                 .unwrap_err()
-                .contains("見つかりません")
+                .message.contains("見つかりません")
         );
         assert!(access_error(std::io::Error::from_raw_os_error(5)).contains("権限"));
         assert!(access_error(std::io::Error::from_raw_os_error(53)).contains("ネットワーク"));
         assert_eq!(ACCESS_TIMEOUT, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn only_known_transient_io_failures_are_retryable() {
+        for code in [21, 32, 33, 53, 54, 55, 59, 64, 67, 121, 1231, 1232] {
+            assert!(AccessError::from(std::io::Error::from_raw_os_error(code)).retryable, "code={code}");
+        }
+        for code in [2, 3, 5, 87, 123] {
+            assert!(!AccessError::from(std::io::Error::from_raw_os_error(code)).retryable, "code={code}");
+        }
+        assert!(!AccessError::from("invalid input").retryable);
     }
 }

@@ -14,6 +14,7 @@ import { dropHistoryStorageKey, parseDropHistoryState, type DropHistoryEntry, ty
 import { defaultHistoryPathRules, fixedHistoryPathRules, editableHistoryPathRules, historyPathRulesStorageKey, parseHistoryPathRules, validateHistoryPathRules, historyDisplayPath, historyPathColors, historyPathColorStyle, historyPathsColorStyle, type HistoryPathRule } from '../utils/historyPath';
 import { createLogScroller } from '../utils/logScroll';
 import { reportWebviewReady } from '../utils/webviewRecovery';
+import { resolveSourceAccess } from '../utils/sourceAccess';
 import { formatFileTimestamp } from '../utils/fileTimestamp';
 import { FileIconCache, type IconFile } from '../utils/fileIconCache';
 import { parseSdDirectCsv, type AddressRange, type SdArea } from '../utils/sdDirectCsv';
@@ -439,6 +440,7 @@ const displayedDirectory = computed(() => useInputDirectory.value
 	: sourceDirectory.value);
 const pathError = ref('');
 const checkingSourceAccess = ref(false);
+const retryingSourceAccess = ref(false);
 type PanelMessage = string | { text: string; warning: true };
 type TimedPanelMessage = { text: string; warning?: true; time: string };
 const messages = ref<TimedPanelMessage[]>([]);
@@ -864,6 +866,10 @@ onMounted(async () => {
     }
 	try {
 		const unlisten = await getCurrentWebview().onDragDropEvent(event => {
+			if (event.payload.type === 'drop') {
+				const status = disposed ? 'disposed' : closing.value ? 'closing' : writing.value ? 'sd_busy' : !event.payload.paths.length ? 'empty' : 'accepted';
+				void invoke('record_drop_receipt', { status, pathCount: event.payload.paths.length, reading: initializing.value }).catch(() => {});
+			}
 			if (disposed) return;
 			if (writing.value || closing.value) {
 				dragging.value = false;
@@ -877,6 +883,7 @@ onMounted(async () => {
 		});
 		if (disposed) { unlisten(); return; }
 		unlistenDrop = unlisten;
+		void invoke('record_drop_receipt', { status: 'ready', pathCount: 0, reading: initializing.value }).catch(() => {});
 	} catch (error) {
 		await appendMessage(`ドロップ受付の開始に失敗しました: ${String(error)}`);
 	}
@@ -886,7 +893,12 @@ onMounted(async () => {
 });
 
 function openSourcePaths(paths: string[], pathSource: 'drop' | 'paste' = 'drop') {
-	if (!paths.length) return;
+	if (!paths.length) {
+		const text = 'パスを取得できませんでした。もう一度ドロップしてください。';
+		showNotice(text);
+		void appendMessage({ text, warning: true });
+		return;
+	}
 	// Record accepted operations before loading; failures remain in history.
 	dropHistory.value.push({ id: crypto.randomUUID(), droppedAt: Date.now(), paths: [...paths] });
 	setOptionTab('files');
@@ -962,11 +974,20 @@ async function initializeSource(paths?: string[], refreshDirectory?: string, pre
 	lastMatchError = '';
 	try {
 		checkingSourceAccess.value = !!paths;
+		retryingSourceAccess.value = false;
 		const directory = refreshDirectory ?? (paths
-			? await invoke<string>('resolve_drop_directory', { paths })
+			? await resolveSourceAccess(paths, {
+				resolve: (paths, timeoutMs) => invoke<string>('resolve_drop_directory', { paths, timeoutMs }),
+				isActive: () => active() && !closing.value && !writing.value,
+				onRetry: () => {
+					retryingSourceAccess.value = true;
+					void appendMessage('一時的なアクセス失敗のため、フォルダーへのアクセスを再試行します（最大1回）。');
+				},
+			})
 			: await invoke<string>('get_executable_directory'));
 		if (!active()) return;
 		checkingSourceAccess.value = false;
+		retryingSourceAccess.value = false;
 		sourceDirectory.value = directory;
 		if (!preserveTree) resetFolderTree(directory);
 		if (preserveTree) await appendMessage(`フォルダー選択：${directory.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || directory}`);
@@ -1011,6 +1032,7 @@ async function initializeSource(paths?: string[], refreshDirectory?: string, pre
 	} finally {
 		if (active()) {
 			checkingSourceAccess.value = false;
+			retryingSourceAccess.value = false;
 			if (!preserveTree && displayedDirectory.value) resetFolderTree(displayedDirectory.value);
 			initializing.value = false;
 			if (!pathError.value && activeOptionTab.value === 'files') await refreshDirectoryFiles();
@@ -1770,7 +1792,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 					</div>
 				</div>
 				<div id="panel_footer" class="panel_footer" :class="{ 'drop-unavailable': initializing || writing || closing }" role="status">
-					<div class="drop-hint"><svg v-if="!initializing && !writing && !closing" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h9l5 5v5M14 3v6h5M18 15v8m-4-4h8"/></svg><span>{{ closing ? '終了処理中：SD操作プロセスの終了を確認しています' : writing ? 'SD処理中：ドライブ・対象フォルダーの変更と再読込はできません' : dragging ? 'ドロップして対象フォルダーを変更' : checkingSourceAccess ? 'フォルダーにアクセスしています…（最大2秒）' : initializing ? '対象フォルダーを読込中…' : 'ファイル・フォルダーをドロップ' }}</span></div>
+					<div class="drop-hint"><svg v-if="!initializing && !writing && !closing" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h9l5 5v5M14 3v6h5M18 15v8m-4-4h8"/></svg><span>{{ closing ? '終了処理中：SD操作プロセスの終了を確認しています' : writing ? 'SD処理中：ドライブ・対象フォルダーの変更と再読込はできません' : dragging ? 'ドロップして対象フォルダーを変更' : checkingSourceAccess ? (retryingSourceAccess ? 'フォルダーへのアクセスを再試行中…（合計最大3秒）' : 'フォルダーにアクセスしています…（合計最大3秒）') : initializing ? '対象フォルダーを読込中…' : 'ファイル・フォルダーをドロップ' }}</span></div>
 					<div v-if="transientNotice" class="path-error">{{ transientNotice }}</div>
 					<div v-if="historyStorageError" class="path-error history-storage-error" role="alert">
 						<span>{{ historyStorageError }}</span>

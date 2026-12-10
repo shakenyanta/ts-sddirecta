@@ -577,9 +577,18 @@ async fn run_sd_ff_initialize(
 use sd_detection::DriveInfo;
 
 #[tauri::command]
-async fn resolve_drop_directory(paths: Vec<String>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || source_access::resolve(paths))
+async fn resolve_drop_directory(paths: Vec<String>, timeout_ms: Option<u64>) -> Result<String, source_access::AccessError> {
+    tauri::async_runtime::spawn_blocking(move || source_access::resolve(paths, timeout_ms))
         .await.map_err(|error| error.to_string())?
+}
+
+#[derive(serde::Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+enum DropReceipt { Ready, Accepted, Empty, SdBusy, Closing, Disposed }
+
+#[tauri::command]
+fn record_drop_receipt(status: DropReceipt, path_count: usize, reading: bool) {
+    diagnostics::record("INFO", &format!("drop frontend status={status:?} path_count={path_count} reading={reading}"));
 }
 
 #[tauri::command(async)]
@@ -846,6 +855,7 @@ pub fn run() {
             install_portable_update,
             get_executable_directory,
             resolve_drop_directory,
+            record_drop_receipt,
             list_child_folders,
             list_directory_files,
             list_file_icons,
@@ -881,6 +891,9 @@ pub fn run() {
             sd_verify_fill
         ])
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                diagnostics::record("INFO", &format!("drop native window={} path_count={}", window.label(), paths.len()));
+            }
             let recreating = webview_recovery::is_recreating(window.label());
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 webview_recovery::destroyed(window.label());
