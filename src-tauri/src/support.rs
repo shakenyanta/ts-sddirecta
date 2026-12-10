@@ -333,10 +333,17 @@ impl Store {
         Ok(())
     }
     fn report_path(&self, id: &str) -> Result<PathBuf, String> {
-        if id.len() != 46
-            || !id.is_ascii()
-            || !id[..6].bytes().all(|b| b.is_ascii_digit())
-            || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_')
+        let mut parts = id.split('_');
+        let (Some(date), Some(time), Some(category), Some(token), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err("報告IDが不正です".into());
+        };
+        if date.len() != 6 || !date.bytes().all(|b| b.is_ascii_digit())
+            || time.len() != 6 || !time.bytes().all(|b| b.is_ascii_digit())
+            || ![ReportCategory::Bug, ReportCategory::Request, ReportCategory::Other]
+                .iter().any(|kind| kind.code() == category)
+            || token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err("報告IDが不正です".into());
         }
@@ -614,6 +621,39 @@ fn windows_version() -> String {
     )
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportCategory {
+    Bug,
+    Request,
+    Other,
+}
+
+impl ReportCategory {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Bug => "bug",
+            Self::Request => "request",
+            Self::Other => "other",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bug => "不具合",
+            Self::Request => "要望",
+            Self::Other => "その他",
+        }
+    }
+
+    fn validate_description(self, description: &str) -> Result<(), String> {
+        if !matches!(self, Self::Bug) && description.trim().is_empty() {
+            return Err("要望・その他の場合は内容を入力してください。".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryStatus {
@@ -638,8 +678,10 @@ pub async fn submit_bug_report(
     description: String,
     screen_messages: String,
     history_diagnostics: HistoryDiagnostics,
+    category: ReportCategory,
 ) -> Result<Delivery, String> {
     require_pro()?;
+    category.validate_description(&description)?;
     if description.len() > MAX_TEXT || screen_messages.len() > MAX_TEXT {
         return Err("説明文と画面メッセージは各64KB以内で入力してください".into());
     }
@@ -652,7 +694,7 @@ pub async fn submit_bug_report(
         // cannot reuse a capture already consumed by a completed report.
         let capture = crate::app_capture::get(&token)?;
         let store = store()?;
-        let id = save_local_report(&store, &capture, &description, &screen_messages, &history_diagnostics).map_err(
+        let id = save_local_report(&store, &capture, &description, &screen_messages, &history_diagnostics, category).map_err(
             |error| {
                 crate::diagnostics::record("ERROR", &format!("report local save failed: {error}"));
                 error
@@ -671,6 +713,7 @@ fn save_local_report(
     description: &str,
     screen_messages: &str,
     history_diagnostics: &HistoryDiagnostics,
+    category: ReportCategory,
 ) -> Result<String, String> {
     let png = capture
         .png
@@ -678,7 +721,7 @@ fn save_local_report(
         .ok_or("アプリ画面を撮影できませんでした。報告画面を開き直してください")?;
     let stamp = now();
     let (year, date, time) = date_parts(&stamp);
-    let id = format!("{date}_{time}_{}", capture.token);
+    let id = format!("{date}_{time}_{}_{}", category.code(), capture.token);
     let parent = store.root().join("reports").join(&year);
     fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     let staging = tempfile::Builder::new()
@@ -710,7 +753,7 @@ fn save_local_report(
     let folder = staging.path().join("screenshots");
     fs::create_dir(&folder).map_err(|e| e.to_string())?;
     fs::write(folder.join("app.png"), png).map_err(|e| e.to_string())?;
-    let environment = serde_json::json!({ "report_id": id, "created_at": stamp, "timezone": "+09:00", "version": env!("CARGO_PKG_VERSION"), "edition": "pro", "development": cfg!(debug_assertions), "pc": store.machine, "windows": windows_version(), "architecture": std::env::consts::ARCH, "sd": crate::sd_session::summary(), "screenshot_attached": true, "screenshot_error": capture.error, "warnings": warnings });
+    let environment = serde_json::json!({ "report_id": id, "category": category, "created_at": stamp, "timezone": "+09:00", "version": env!("CARGO_PKG_VERSION"), "edition": "pro", "development": cfg!(debug_assertions), "pc": store.machine, "windows": windows_version(), "architecture": std::env::consts::ARCH, "sd": crate::sd_session::summary(), "screenshot_attached": true, "screenshot_error": capture.error, "warnings": warnings });
     fs::write(
         staging.path().join("environment.json"),
         serde_json::to_vec_pretty(&environment).map_err(|e| e.to_string())?,
@@ -719,7 +762,8 @@ fn save_local_report(
     fs::write(
         staging.path().join("report.txt"),
         format!(
-            "報告ID: {id}\n日時: {stamp}\n\n{}\n\n収集時の注意:\n{}\n",
+            "報告ID: {id}\n日時: {stamp}\n種別: {}\n\n{}\n\n収集時の注意:\n{}\n",
+            category.label(),
             description.trim(),
             warnings.join("\n")
         ),
@@ -793,6 +837,36 @@ mod tests {
     }
 
     #[test]
+    fn report_categories_validate_content_and_reject_unknown_values() {
+        for (category, value, label) in [
+            (ReportCategory::Bug, "bug", "不具合"),
+            (ReportCategory::Request, "request", "要望"),
+            (ReportCategory::Other, "other", "その他"),
+        ] {
+            assert_eq!(serde_json::to_value(category).unwrap(), value);
+            assert_eq!(category.label(), label);
+            for description in ["", " \n\t　"] {
+                assert_eq!(category.validate_description(description).is_ok(), matches!(category, ReportCategory::Bug));
+            }
+            assert!(category.validate_description("改善してほしい内容").is_ok());
+            let (_root, store) = fixture();
+            let id = save_local_report(&store, &capture(true), "報告内容", "", &history_diagnostics(), category).unwrap();
+            assert_eq!(id.split('_').nth(2), Some(value));
+            let path = store.report_path(&id).unwrap();
+            let environment: serde_json::Value = serde_json::from_slice(&fs::read(path.join("environment.json")).unwrap()).unwrap();
+            assert_eq!(environment["category"], value);
+            assert!(fs::read_to_string(path.join("report.txt")).unwrap().contains(&format!("種別: {label}\n")));
+            if require_pro().is_ok() && !matches!(category, ReportCategory::Bug) {
+                let error = tauri::async_runtime::block_on(submit_bug_report(
+                    "missing-capture".into(), "　 ".into(), String::new(), history_diagnostics(), category,
+                )).err().unwrap();
+                assert!(error.contains("内容を入力"));
+            }
+        }
+        assert!(serde_json::from_str::<ReportCategory>("\"unknown\"").is_err());
+    }
+
+    #[test]
     fn optional_description_reaches_capture_validation_but_oversized_text_is_rejected() {
         if require_pro().is_err() {
             return;
@@ -803,6 +877,7 @@ mod tests {
                 description.into(),
                 String::new(),
                 history_diagnostics(),
+                ReportCategory::Bug,
             ))
             .err()
             .expect("missing capture must be rejected");
@@ -813,6 +888,7 @@ mod tests {
             "x".repeat(MAX_TEXT + 1),
             String::new(),
             history_diagnostics(),
+            ReportCategory::Bug,
         ))
         .err()
         .expect("oversized text must be rejected");
@@ -878,7 +954,7 @@ mod tests {
         store.record("ERROR", "test error");
         {
             let capture = capture(true);
-            let id = save_local_report(&store, &capture, "症状と操作手順", "14:30 エラー", &history_diagnostics()).unwrap();
+            let id = save_local_report(&store, &capture, "症状と操作手順", "14:30 エラー", &history_diagnostics(), ReportCategory::Bug).unwrap();
             let path = store.report_path(&id).unwrap();
             assert_eq!(
                 fs::read(path.join("screenshots/app.png")).unwrap(),
@@ -912,13 +988,13 @@ mod tests {
                 "status": "invalid", "version": 1, "entry_count": 2,
                 "error": "履歴2件目: pathsが空です",
             }));
-            assert!(save_local_report(&store, &capture, "duplicate", "", &history_diagnostics()).is_err());
+            assert!(save_local_report(&store, &capture, "duplicate", "", &history_diagnostics(), ReportCategory::Bug).is_err());
         }
     }
     #[test]
     fn missing_screenshot_prevents_local_save_and_transfer() {
         let (root, store) = fixture();
-        let error = save_local_report(&store, &capture(false), "", "", &history_diagnostics()).unwrap_err();
+        let error = save_local_report(&store, &capture(false), "", "", &history_diagnostics(), ReportCategory::Bug).unwrap_err();
         assert!(error.contains("報告画面を開き直してください"));
         assert!(!store.root().join("reports").exists());
         // Old pending reports without an image must be retained, not sent.
@@ -934,40 +1010,43 @@ mod tests {
     }
     #[test]
     fn failed_delivery_preserves_report_and_retry_publishes_one_complete_folder() {
-        let (root, store) = fixture();
-        let id = save_local_report(&store, &capture(true), "送信テスト", "", &history_diagnostics()).unwrap();
-        let folder = store.folder().unwrap();
-        fs::write(&folder, b"blocks directory creation").unwrap();
-        let failed = store.deliver(&id);
-        assert!(!failed.sent);
-        assert!(failed.error.is_some());
-        store.save_delivery(&failed).unwrap();
-        assert_eq!(store.pending().unwrap(), vec![id.clone()]);
-        assert!(store
-            .report_path(&id)
-            .unwrap()
-            .join("screenshots/app.png")
-            .is_file());
-        fs::remove_file(folder).unwrap();
-        let sent = store.deliver(&id);
-        assert!(sent.sent, "{:?}", sent.error);
-        store.save_delivery(&sent).unwrap();
-        assert!(store.pending().unwrap().is_empty());
-        assert!(Path::new(&sent.destination)
-            .join("screenshots/app.png")
-            .is_file());
-        assert!(store.deliver(&id).sent);
-        assert_eq!(
-            fs::read(Path::new(&sent.destination).join("logs/history-state.json")).unwrap(),
-            fs::read(store.report_path(&id).unwrap().join("logs/history-state.json")).unwrap(),
-        );
-        assert_eq!(
-            fs::read_dir(Path::new(&sent.destination).parent().unwrap())
+        for category in [ReportCategory::Bug, ReportCategory::Request, ReportCategory::Other] {
+            let (root, store) = fixture();
+            let id = save_local_report(&store, &capture(true), "送信テスト", "", &history_diagnostics(), category).unwrap();
+            let folder = store.folder().unwrap();
+            fs::write(&folder, b"blocks directory creation").unwrap();
+            let failed = store.deliver(&id);
+            assert!(!failed.sent);
+            assert!(failed.error.is_some());
+            store.save_delivery(&failed).unwrap();
+            assert_eq!(store.pending().unwrap(), vec![id.clone()]);
+            assert!(store
+                .report_path(&id)
                 .unwrap()
-                .count(),
-            1
-        );
-        assert!(Path::new(&sent.destination).starts_with(root.path()));
+                .join("screenshots/app.png")
+                .is_file());
+            fs::remove_file(folder).unwrap();
+            let sent = store.deliver(&id);
+            assert!(sent.sent, "{:?}", sent.error);
+            store.save_delivery(&sent).unwrap();
+            assert!(store.pending().unwrap().is_empty());
+            assert!(Path::new(&sent.destination)
+                .join("screenshots/app.png")
+                .is_file());
+            assert!(store.deliver(&id).sent);
+            assert_eq!(
+                fs::read(Path::new(&sent.destination).join("logs/history-state.json")).unwrap(),
+                fs::read(store.report_path(&id).unwrap().join("logs/history-state.json")).unwrap(),
+            );
+            assert_eq!(
+                fs::read_dir(Path::new(&sent.destination).parent().unwrap())
+                    .unwrap()
+                    .count(),
+                1
+            );
+            assert!(Path::new(&sent.destination).starts_with(root.path()));
+            assert_eq!(Path::new(&sent.destination).file_name().unwrap().to_str(), Some(id.as_str()));
+        }
     }
     #[test]
     fn invalid_paths_and_report_ids_are_rejected_without_escaping_local_root() {
@@ -978,6 +1057,13 @@ mod tests {
         assert!(valid_folder(DEFAULT_FOLDER).is_ok());
         for id in [
             "../outside",
+            "261210_143025_0123456789abcdef0123456789abcdef",
+            "261210_143025_unknown_0123456789abcdef0123456789abcdef",
+            "261210_143025_bug_0123456789abcdef0123456789abcdef_extra",
+            "261210_abcdef_bug_0123456789abcdef0123456789abcdef",
+            "261210_143025_bug_0123456789abcdef0123456789abcdeg",
+            "261210_143025_bug_../outside",
+            "261210_143025_bug_",
             &"あ".repeat(15),
             &"あ"
                 .repeat(14)

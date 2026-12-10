@@ -11,6 +11,7 @@ interface Status { pending: number }
 const dialog = ref<HTMLDialogElement | null>(null);
 const preview = ref<Preview | null>(null);
 const description = ref('');
+const category = ref<'bug' | 'request' | 'other'>('bug');
 const capturing = ref(false);
 const sending = ref(false);
 const pending = ref(0);
@@ -28,6 +29,7 @@ async function refreshStatus() {
 async function open() {
     if (props.disabled || capturing.value || sending.value || dialog.value?.open) return;
     error.value = ''; result.value = null; retryNotice.value = ''; description.value = '';
+    category.value = 'bug';
     capturing.value = true;
     capturedMessages = props.messages;
     capturedHistory = collectDropHistoryDiagnostics();
@@ -56,15 +58,20 @@ async function focusSuccess() {
 }
 async function send() {
     if (props.disabled || sending.value || !preview.value?.captured || !capturedHistory) return;
+    if (category.value !== 'bug' && !description.value.trim()) {
+        error.value = '要望・その他の場合は内容を入力してください。';
+        return;
+    }
     sending.value = true; error.value = '';
     try {
         const delivery = await invoke<Delivery>('submit_bug_report', {
             token: preview.value.token, description: description.value,
+            category: category.value,
             screenMessages: capturedMessages,
             historyDiagnostics: capturedHistory,
         });
         result.value = delivery;
-        emit('notice', delivery.sent ? `不具合報告を送信しました: ${delivery.id}` : `不具合報告をPC内に未送信として保存しました: ${delivery.id}`, !delivery.sent);
+        emit('notice', delivery.sent ? `報告を送信しました: ${delivery.id}` : `報告をPC内に未送信として保存しました: ${delivery.id}`, !delivery.sent);
         await refreshStatus().catch(reason => { error.value = `未送信件数を取得できません: ${String(reason)}`; });
     } catch (reason) { error.value = `報告を保存できませんでした: ${String(reason)}`; }
     finally { sending.value = false; await focusSuccess(); }
@@ -97,10 +104,16 @@ defineExpose({ open });
             </div>
         </form>
         <form v-else @submit.prevent="send">
-            <h2 id="bug-report-title">不具合を報告</h2>
+            <h2 id="bug-report-title">報告</h2>
             <template v-if="!result">
-                <label for="bug-report-description">症状・発生までの操作（任意）</label>
-                <textarea id="bug-report-description" v-model="description" maxlength="16000" rows="4" autofocus :disabled="sending" placeholder="何をしたときに、どのような問題が起きたかを入力してください。"></textarea>
+                <fieldset class="report-category" :disabled="sending">
+                    <legend>種別</legend>
+                    <label><input v-model="category" type="radio" name="report-category" value="bug">不具合</label>
+                    <label><input v-model="category" type="radio" name="report-category" value="request">要望</label>
+                    <label><input v-model="category" type="radio" name="report-category" value="other">その他</label>
+                </fieldset>
+                <label for="bug-report-description">内容（{{ category === 'bug' ? '任意' : '必須' }}）</label>
+                <textarea id="bug-report-description" v-model="description" maxlength="16000" rows="4" autofocus :required="category !== 'bug'" :disabled="sending" placeholder="困っていること、改善してほしいことなどを入力してください。"></textarea>
                 <p v-if="!preview?.captured" class="report-warning" role="alert">画面を撮影できませんでした：{{ preview?.error }}。報告画面を開き直してください。</p>
             </template>
             <div v-else class="report-result" role="status">
@@ -128,6 +141,9 @@ button:disabled { opacity: .5; cursor: default; }
 .report-dialog.report-success { width: min(340px, calc(100vw - 24px)); }
 h2 { margin: 0 0 10px; font-size: 15px; }
 label { display: block; }
+.report-category { margin: 0 0 10px; padding: 0; border: 0; }
+.report-category label { display: inline-flex; align-items: center; gap: 4px; margin-right: 16px; }
+.report-category input { margin: 0; accent-color: #2875d9; }
 textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; padding: 6px; font: inherit; border: 1px solid #b8c9df; border-radius: 3px; }
 .report-folder, .report-warning, .report-result { overflow-wrap: anywhere; }
 .report-warning { color: #a12323; }

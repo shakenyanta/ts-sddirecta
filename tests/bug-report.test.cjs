@@ -15,7 +15,7 @@ function reportView(invoke, readHistory = () => null) {
   const bindings = { invoke, collectDropHistoryDiagnostics: () => history.collectDropHistoryDiagnostics(readHistory), defineProps: () => props, defineEmits: () => (...args) => notices.push(args), defineExpose: () => {},
     ref: value => ({ value }), nextTick: async () => {}, onMounted: () => {}, onUnmounted: fn => { unmount = fn; } };
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-  const api = new Function(...Object.keys(bindings), js + '\nreturn {dialog,preview,description,capturing,sending,pending,error,result,retryNotice,open,close,send,retry};')(...Object.values(bindings));
+  const api = new Function(...Object.keys(bindings), js + '\nreturn {dialog,preview,description,category,capturing,sending,pending,error,result,retryNotice,open,close,send,retry};')(...Object.values(bindings));
   api.dialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; }, querySelector() { return null; } };
   return { ...api, props, notices, unmount: () => unmount() };
 }
@@ -38,7 +38,7 @@ test('report captures before opening and submits with no image exclusion option'
   ui.description.value = '症状と操作手順';
   await ui.send();
   const submission = calls.find(c => c.command === 'submit_bug_report');
-  assert.deepEqual(submission.args, { token: 'capture-id', description: '症状と操作手順', screenMessages: '14:30 エラー',
+  assert.deepEqual(submission.args, { token: 'capture-id', description: '症状と操作手順', screenMessages: '14:30 エラー', category: 'bug',
     historyDiagnostics: { status: 'missing', version: null, entry_count: null, error: null } });
   assert.equal(ui.result.value.sent, true);
   ui.close();
@@ -80,6 +80,35 @@ test('report attaches only history diagnostics captured when opening, including 
       ? { status: 'unavailable', version: null, entry_count: null, error: '履歴の保存領域を読み取れません' }
       : { status: 'invalid', version: 1, entry_count: 1, error: '履歴1件目: pathsの1番目にNUL文字が含まれています' });
     assert.equal(JSON.stringify(submitted.historyDiagnostics).includes('private'), false);
+  }
+});
+
+test('request and other reports require content and preserve category when submitting', async () => {
+  for (const category of ['request', 'other']) {
+    const submissions = [];
+    const ui = reportView(async (command, args) => {
+      if (command === 'capture_report_preview') return { token: 'id', captured: true, error: null };
+      if (command === 'get_reporting_status') return { pending: 0 };
+      if (command === 'submit_bug_report') { submissions.push(args); return { id: 'report', sent: true }; }
+    });
+    await ui.open();
+    assert.equal(ui.category.value, 'bug');
+    ui.category.value = category;
+    for (const content of ['', '  \n\t　']) {
+      ui.description.value = content;
+      await ui.send();
+      assert.equal(submissions.length, 0);
+      assert.match(ui.error.value, /内容を入力/);
+      assert.equal(ui.sending.value, false);
+    }
+    ui.description.value = '改善してほしい内容';
+    await ui.send();
+    assert.equal(submissions.length, 1);
+    assert.equal(submissions[0].category, category);
+    ui.close();
+    await ui.open();
+    assert.equal(ui.category.value, 'bug');
+    assert.equal(ui.description.value, '');
   }
 });
 

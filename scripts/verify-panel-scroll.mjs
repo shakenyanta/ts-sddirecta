@@ -181,6 +181,16 @@ window.addEventListener('load', async () => {
         const bounds = dialog.getBoundingClientRect();
         audit.fits = bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
         const describe = text => { const input = dialog.querySelector('textarea'); input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); };
+        audit.reportTitle = dialog.querySelector('h2').textContent === '報告';
+        audit.categoryDefault = dialog.querySelectorAll('[type=radio]').length === 3 && dialog.querySelector('[value=bug]').checked;
+        for (const category of ['request', 'other']) {
+          dialog.querySelector('[value=' + category + ']').click(); await render();
+          audit[category + 'Required'] = dialog.querySelector('textarea').required && dialog.textContent.includes('内容（必須）');
+          describe('　 '); await render();
+          dialog.querySelector('[type=submit]').click(); await render();
+          audit[category + 'BlankBlocked'] = reportSubmissions.length === 0 && dialog.textContent.includes('内容を入力');
+        }
+        dialog.querySelector('[value=bug]').click(); describe(''); await render();
         audit.emptyDescriptionEnabled = !dialog.querySelector('textarea').required && !dialog.querySelector('[type="submit"]').disabled;
         dialog.querySelector('[type="submit"]').click(); await render();
         const sendingBounds = dialog.getBoundingClientRect();
@@ -191,7 +201,7 @@ window.addEventListener('load', async () => {
         audit.offlineCentered = centered();
         audit.noLocalFolderButtonOffline = ![...dialog.querySelectorAll('button')].some(b => b.textContent === 'PC内の保存先');
         audit.automaticAttachment = !('includeImage' in reportSubmissions[0]) && reportSubmissions[0].token === 'capture-1';
-        audit.emptyDescriptionSent = reportSubmissions[0].description === '';
+        audit.emptyDescriptionSent = reportSubmissions[0].description === '' && reportSubmissions[0].category === 'bug';
         [...dialog.querySelectorAll('button')].find(b => b.textContent.includes('未送信を再送')).click(); await delay(100); await render();
         const simpleSuccess = () => dialog.querySelector('#bug-report-success')?.textContent === '送信しました'
           && !dialog.querySelector('h2') && dialog.querySelectorAll('p').length === 1
@@ -208,9 +218,10 @@ window.addEventListener('load', async () => {
         audit.captureFailureBlocked = reportSubmissions.length === 1 && dialog.textContent.includes('報告画面を開き直してください');
         dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await render();
         await openFromMenu();
+        dialog.querySelector('[value=request]').click(); await render();
         describe('不具合の報告'); await render();
         dialog.querySelector('[type="submit"]').click(); await delay(100); await render();
-        audit.freshCaptureSent = reportSubmissions[1].token === 'capture-3' && !('includeImage' in reportSubmissions[1]) && simpleSuccess();
+        audit.freshCaptureSent = reportSubmissions[1].token === 'capture-3' && reportSubmissions[1].category === 'request' && !('includeImage' in reportSubmissions[1]) && simpleSuccess();
         dialog.querySelector('.report-ok').click(); await render();
         await openFromMenu();
         const before = reportSubmissions.length;
@@ -221,7 +232,7 @@ window.addEventListener('load', async () => {
         const reportFailure = sdDialog.querySelector('.report-sd-button');
         if (!sdDialog.open || !reportFailure) throw Error('SD failure report button missing');
         reportFailure.click(); await delay(100); await render();
-        audit.sdFailureReport = sdDialog.open && dialog.open && captureBeforeDialog;
+        audit.sdFailureReport = sdDialog.open && dialog.open && captureBeforeDialog && dialog.querySelector('[value=bug]').checked;
         dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await render();
         audit.returnsToSdFailure = sdDialog.open && !dialog.open;
         sdDialog.querySelector('.close-write').click();
