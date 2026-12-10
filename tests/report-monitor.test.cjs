@@ -9,7 +9,7 @@ function monitorView(invoke) {
   let sequence = 0, mount, unmount, changed;
   const props = { folder: 'C:\\shared', intervalMinutes: 1, disabled: false };
   const bindings = {
-    invoke, defineProps: () => props, ref: value => ({ value }),
+    invoke, defineProps: () => props, defineExpose: () => {}, ref: value => ({ value }),
     computed: getter => ({ get value() { return getter(); } }),
     onMounted: fn => { mount = fn; }, onUnmounted: fn => { unmount = fn; },
     watch: (_, fn) => { changed = fn; },

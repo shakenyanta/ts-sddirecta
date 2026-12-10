@@ -29,16 +29,19 @@ let textObserver: ResizeObserver | undefined;
 let textScrollMaximum = 0;
 const sdHeightRatio = ref(4 / 7);
 const baseWidthRatio = ref(1 / 3);
-const optionTabs = [
+const optionTabDefinitions = [
     { id: 'files', label: 'TSファイル情報' },
     { id: 'history', label: '履歴' },
     { id: 'output', label: 'output' },
+    { id: 'reports', label: '報告' },
 ] as const;
-type OptionTabId = typeof optionTabs[number]['id'];
+type OptionTabId = typeof optionTabDefinitions[number]['id'];
+const optionTabs = computed(() => optionTabDefinitions.filter(tab => tab.id !== 'reports' || features.value.reportManagement));
 const activeOptionTab = ref<OptionTabId>('files');
 const optionTabStorageKey = 'sddirecta-option-tab-v1';
 
 function setOptionTab(id: OptionTabId) {
+    if (!optionTabs.value.some(tab => tab.id === id)) return;
     activeOptionTab.value = id;
     if (!features.value.optionPanel) return;
     try {
@@ -51,7 +54,7 @@ function setOptionTab(id: OptionTabId) {
 function restoreOptionTab() {
     try {
         const saved = localStorage.getItem(optionTabStorageKey);
-        const tab = optionTabs.find(tab => tab.id === saved);
+        const tab = optionTabs.value.find(tab => tab.id === saved);
         if (tab) activeOptionTab.value = tab.id;
     } catch (error) {
         void appendMessage({ text: `???????????????: ${String(error)}`, warning: true });
@@ -78,6 +81,8 @@ const logFolderDialog = ref<HTMLDialogElement | null>(null);
 const logFolderError = ref('');
 const logFolderSaving = ref(false);
 const bugReport = ref<InstanceType<typeof BugReport> | null>(null);
+const reportMonitor = ref<InstanceType<typeof ReportMonitor> | null>(null);
+const reportUnread = computed(() => reportMonitor.value?.unread ?? 0);
 
 function editLogFolder() {
 	if (disposed || closing.value || !logFolderDialog.value || logFolderDialog.value.open) return;
@@ -326,14 +331,14 @@ async function copyHistoryPath(id: string, index: number) {
 function navigateOptionTab(event: KeyboardEvent, index: number) {
     let nextIndex: number;
     switch (event.key) {
-        case 'ArrowLeft': nextIndex = (index + optionTabs.length - 1) % optionTabs.length; break;
-        case 'ArrowRight': nextIndex = (index + 1) % optionTabs.length; break;
+        case 'ArrowLeft': nextIndex = (index + optionTabs.value.length - 1) % optionTabs.value.length; break;
+        case 'ArrowRight': nextIndex = (index + 1) % optionTabs.value.length; break;
         case 'Home': nextIndex = 0; break;
-        case 'End': nextIndex = optionTabs.length - 1; break;
+        case 'End': nextIndex = optionTabs.value.length - 1; break;
         default: return;
     }
     event.preventDefault();
-    void selectOptionTab(optionTabs[nextIndex].id);
+    void selectOptionTab(optionTabs.value[nextIndex].id);
     document.getElementById(`option-tab-${activeOptionTab.value}`)?.focus();
 }
 
@@ -507,7 +512,7 @@ const outputFiles = computed(() => {
     return expandOptionFiles(files, new Map(Object.entries(result.individual_infos)), result.file_updates);
 });
 
-async function selectOptionTab(id: typeof optionTabs[number]['id']) {
+async function selectOptionTab(id: OptionTabId) {
     setOptionTab(id);
     if (id === 'output') await refreshOutputFiles();
     if (id === 'files') await refreshDirectoryFiles();
@@ -1818,12 +1823,15 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 					<button v-for="(tab, index) in optionTabs" :id="`option-tab-${tab.id}`" :key="tab.id"
 						type="button" role="tab" :aria-selected="activeOptionTab === tab.id"
 						:aria-controls="`option-panel-${tab.id}`" :tabindex="activeOptionTab === tab.id ? 0 : -1"
-						@click="selectOptionTab(tab.id)" @keydown="navigateOptionTab($event, index)">{{ tab.label }}</button>
+						:title="tab.id === 'reports' ? reportMonitor?.error || undefined : undefined"
+						@click="selectOptionTab(tab.id)" @keydown="navigateOptionTab($event, index)">
+                        {{ tab.label }}
+                        <span v-if="tab.id === 'reports' && reportUnread" class="report-badge" role="status" :aria-label="`未読${reportUnread}件`">{{ reportUnread > 99 ? '99+' : reportUnread }}</span>
+                    </button>
 				</div>
 				<BugReport v-if="features.supportReports" ref="bugReport" :disabled="closing"
 					:messages="messages.map(message => `${message.time} ${message.text}`).join('\n').slice(-16000)"
 					@notice="(text, warning) => appendMessage(warning ? { text, warning: true } : text)" />
-				<ReportMonitor v-if="features.reportManagement" :folder="logFolder" :interval-minutes="monitorIntervalMinutes" :disabled="closing" />
 				<details ref="historySettingsMenu" class="history-settings"
 					@keydown.esc.stop.prevent="closeHistorySettingsMenu(); ($event.currentTarget as HTMLElement).querySelector('summary')?.focus()"
 					@focusout="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node | null) && closeHistorySettingsMenu()">
@@ -1841,6 +1849,10 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 					<OptionGrid :directory="displayedDirectory" :files="optionFiles" :other-files="generalFiles" :other-files-loading="directoryFilesLoading" :other-files-error="directoryFilesError"
 						:disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-bm-parameter="openBmParameter()" @open-file="openGridFile" @open-other-file="openGridFile($event, false, true)" />
 				</div>
+                <div v-if="features.reportManagement" v-show="activeOptionTab === 'reports'" id="option-panel-reports" class="option-tab-panel"
+                    role="tabpanel" aria-labelledby="option-tab-reports" tabindex="0">
+                    <ReportMonitor ref="reportMonitor" :folder="logFolder" :interval-minutes="monitorIntervalMinutes" :disabled="closing" />
+                </div>
                 <div v-show="activeOptionTab === 'output'" id="option-panel-output" class="option-tab-panel output-panel"
                     role="tabpanel" aria-labelledby="option-tab-output" tabindex="0" :aria-busy="outputLoading">
                     <p v-if="outputLoading" class="output-status" role="status">outputを読み込んでいます…</p>
@@ -2139,6 +2151,9 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 	background: #f5f9fe;
 }
 .option-tabs button {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
 	padding: 0 12px;
 	border: 0;
 	border-bottom: 2px solid transparent;
@@ -2155,6 +2170,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 	font-weight: 600;
 }
 .option-tabs button:focus-visible { outline: 2px solid #2875d9; outline-offset: -3px; }
+.report-badge { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: 0 0 18px; border-radius: 50%; background: #16883d; color: white; font-size: 10px; font-weight: 700; }
 .option-tab-panel {
 	flex: 1;
 	min-width: 0;

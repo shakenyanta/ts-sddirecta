@@ -19,7 +19,7 @@ class PasteTarget {
 }
 
 // Exercise the actual view setup with IPC/lifecycle boundaries replaced; no WebView or SD access.
-function view(invoke, clock = performance, DateClass = Date, storage, optionPanel = true, clipboardWrite, initializeEdition = async () => {}) {
+function view(invoke, clock = performance, DateClass = Date, storage, optionPanel = true, clipboardWrite, initializeEdition = async () => {}, reportManagement = false) {
   const source = readFileSync('src/pages/HomeView.vue', 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
     .replace(/^import .*;\r?$/gm, '');
   let mount, unmount, listener, timer, copied, unlistened = false;
@@ -36,7 +36,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     performance: clock,
     Date: DateClass,
     crypto: require('node:crypto').webcrypto,
-    features: { get value() { const enabled = typeof optionPanel === 'function' ? optionPanel() : optionPanel; return { optionPanel: enabled, mapDetails: enabled, supportReports: enabled }; } },
+    features: { get value() { const enabled = typeof optionPanel === 'function' ? optionPanel() : optionPanel; return { optionPanel: enabled, mapDetails: enabled, supportReports: enabled, reportManagement: enabled && reportManagement }; } },
     ref: value => ({ value }),
     computed: get => ({ get value() { return get(); } }),
     nextTick: async () => {},
@@ -3342,4 +3342,20 @@ test('invalid or unreadable tab settings fall back safely and lite preserves the
   assert.equal(failing.activeOptionTab.value, 'history');
   assert.ok(panelContents(failing).some(row => row.warning && row.text.includes('????????????')));
   failing.unmount();
+});
+
+test('report tab selection restores only while report management permission is available', async () => {
+  const key = 'sddirecta-option-tab-v1';
+  for (const permitted of [true, false]) {
+    const storage = historyStorage();
+    storage.setItem(key, 'reports');
+    const ui = view(backend(), performance, Date, storage, true, undefined, undefined, permitted);
+    await ui.mount();
+    assert.equal(ui.activeOptionTab.value, permitted ? 'reports' : 'files');
+    await ui.selectOptionTab('history');
+    await ui.selectOptionTab('reports');
+    assert.equal(ui.activeOptionTab.value, permitted ? 'reports' : 'history');
+    assert.equal(storage.getItem(key), permitted ? 'reports' : 'history');
+    ui.unmount();
+  }
 });

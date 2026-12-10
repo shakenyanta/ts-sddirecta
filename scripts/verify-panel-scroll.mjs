@@ -180,7 +180,7 @@ window.addEventListener('load', async () => {
         return document.querySelector('.log-folder-dialog');
       };
       if (!${reportManagementEnabled}) {
-        audit.hidden = !document.querySelector('.report-list-button') && scanCalls === 0;
+        audit.hidden = !document.querySelector('#option-tab-reports') && !document.querySelector('#option-panel-reports') && scanCalls === 0;
         if (!${verifyLite}) {
           const settings = await openSettings();
           audit.settingHidden = !settings.querySelector('#report-monitor-interval');
@@ -191,20 +191,33 @@ window.addEventListener('load', async () => {
         audit.unreadBadge = document.querySelector('.report-badge')?.textContent === '2';
         const badgeBounds = document.querySelector('.report-badge').getBoundingClientRect();
         audit.badgeRound = badgeBounds.width === badgeBounds.height;
-        document.querySelector('.report-list-button').click(); await render();
-        const list = document.querySelector('.report-list-dialog');
+        const reportTab = document.querySelector('#option-tab-reports');
+        audit.tabPosition = reportTab.previousElementSibling?.id === 'option-tab-output' && reportTab.textContent.trim().startsWith('報告');
+        reportTab.click(); await render();
+        const list = document.querySelector('#option-panel-reports');
+        audit.gridOnly = !list.querySelector('dialog, h2, .report-list-back') && !document.querySelector('.report-list-button');
+        const gridBounds = list.querySelector('.report-list-scroll').getBoundingClientRect();
+        const optionBounds = document.querySelector('#panel_option').getBoundingClientRect();
+        audit.insideRightPanel = gridBounds.left >= optionBounds.left && gridBounds.right <= optionBounds.right && gridBounds.bottom <= optionBounds.bottom;
+        audit.savedSelection = localStorage.getItem('sddirecta-option-tab-v1') === 'reports';
         audit.columns = [...list.querySelectorAll('th')].map(th => th.textContent).join(',') === 'PC名,報告タイプ,日時,未読／既読';
         audit.rows = list.querySelectorAll('tbody tr').length === 3 && list.textContent.includes('不具合') && list.textContent.includes('要望') && list.textContent.includes('その他');
         audit.openDoesNotMarkRead = readCalls === 0 && document.querySelector('.report-badge').textContent === '2';
         list.querySelector('tbody button').click(); await delay(50); await render();
         audit.markRead = readCalls === 1 && document.querySelector('.report-badge').textContent === '1';
+        const scansBeforeSwitch = scanCalls;
+        document.querySelector('#option-tab-history').click(); await render();
         scanFails = true;
         reportPoll(); await delay(50); await render();
+        reportTab.click(); await render();
+        audit.monitorSurvivesTabSwitch = scanCalls === scansBeforeSwitch + 1 && list.querySelectorAll('tbody tr').length === 3;
         audit.offlineRetainsRows = list.querySelectorAll('tbody tr').length === 3 && document.querySelector('.report-badge').textContent === '1' && list.textContent.includes('Mock share offline');
         scanFails = false;
         reportPoll(); await delay(50); await render();
         audit.recovered = !list.querySelector('.report-list-error') && list.querySelectorAll('tbody tr').length === 3;
-        list.querySelector('.report-list-back').click(); await render();
+        document.querySelector('#option-tab-output').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await render();
+        audit.keyboardNavigation = reportTab.getAttribute('aria-selected') === 'true' && document.activeElement === reportTab;
+        document.querySelector('#option-tab-files').click(); await render();
         let settings = await openSettings();
         let select = settings.querySelector('#report-monitor-interval');
         audit.options = [...select.options].map(o => o.textContent).join(',') === '1分,10分,1時間,1日' && select.value === '1';
@@ -832,10 +845,10 @@ try {
       await writeFile(join('dist_test', name), Buffer.from(shot.result.data, 'base64'));
     };
     await capture('report-management-settings.png');
-    await evaluate("document.querySelector('.log-folder-dialog').close(); document.querySelector('.report-list-button').click()");
+    await evaluate("document.querySelector('.log-folder-dialog').close(); document.querySelector('#option-tab-reports').click()");
     await delay(100);
     await capture('report-management-list.png');
-    await evaluate("document.querySelector('.report-list-dialog').close()");
+    await evaluate("document.querySelector('#option-tab-files').click()");
     await delay(100);
     await capture('report-management-main.png');
   }
