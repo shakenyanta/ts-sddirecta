@@ -11,6 +11,12 @@ const definition = ref<BmDefMap>({});
 const sourceBytes = ref<number[]>([]);
 const workBytes = ref<number[]>([]);
 const workPath = ref('');
+const sourcePath = ref('');
+const displaySourcePath = computed(() => sourcePath.value.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, ''));
+const updateDialog = ref<HTMLDialogElement | null>(null);
+const updateError = ref('');
+const hasChanges = computed(() => sourceBytes.value.length !== workBytes.value.length
+  || sourceBytes.value.some((byte, index) => byte !== workBytes.value[index]));
 const status = ref('読み込み中…');
 const loadError = ref('');
 const filters = ref<string[]>([]);
@@ -54,6 +60,35 @@ const bmEdit = ref<{ row: FileBmParameterRow; target: BmEditTarget; path: string
 const bmDraft = ref('')
 const bmEditError = ref('')
 const bmSaving = ref(false)
+const canUpdate = computed(() => !!workPath.value && hasChanges.value && !bmSaving.value && !bmEdit.value);
+
+function requestUpdate() {
+  if (!canUpdate.value) return;
+  updateError.value = '';
+  updateDialog.value?.showModal();
+}
+function cancelUpdate() {
+  if (!bmSaving.value) updateDialog.value?.close();
+}
+async function updateSource() {
+  if (!updateDialog.value?.open || !canUpdate.value) return;
+  bmSaving.value = true;
+  updateError.value = '';
+  status.value = '元ファイルを更新中…';
+  try {
+    const data = await invoke<{ source: number[]; work: number[]; work_path: string }>('update_bm_parameter', {
+      directory: props.directory, expectedSource: sourceBytes.value, expectedWork: workBytes.value,
+    });
+    sourceBytes.value = data.source;
+    workBytes.value = data.work;
+    workPath.value = data.work_path;
+    status.value = '元ファイルを更新しました。SDカードへの反映は「SD書込」で行ってください。';
+    updateDialog.value?.close();
+  } catch (error) {
+    updateError.value = String(error);
+    status.value = '元ファイルの更新に失敗しました。';
+  } finally { bmSaving.value = false; }
+}
 const bmEditOptions = computed(() => {
   const target = bmEdit.value?.target
   if (!target || target.entry.valueType !== 'enum') return []
@@ -180,6 +215,7 @@ onMounted(async () => {
     sourceBytes.value = data.source;
     workBytes.value = data.work;
     workPath.value = data.work_path;
+    sourcePath.value = data.source_path;
     status.value = '';
   } catch (error) {
     loadError.value = `FILE-BMを読み込めませんでした: ${String(error)}`;
@@ -197,7 +233,7 @@ async function close() { if (!bmSaving.value) await getCurrentWindow().close(); 
     <input id="bm-search" v-model="search" :disabled="bmSaving" type="text" placeholder="項目名・アドレス・値の説明を検索" autocomplete="off" spellcheck="false" @keydown.esc.stop.prevent="search = ''" />
     <button type="button" :disabled="!search || bmSaving" aria-label="検索を解除" title="検索を解除" @click="search = ''">×</button>
    </div>
-   <div class="actions"><button :disabled="bmSaving" aria-label="閉じる" @click="close">×</button></div>
+   <div class="actions"><button class="update-button" :disabled="!canUpdate" @click="requestUpdate">更新</button><button class="close-button" :disabled="bmSaving" aria-label="閉じる" @click="close">×</button></div>
   </header>
   <p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
   <div v-else class="body">
@@ -217,6 +253,12 @@ async function close() { if (!bmSaving.value) await getCurrentWindow().close(); 
    <aside aria-label="項目フィルター"><button :disabled="!filters.length || bmSaving" @click="filters = []">クリア</button><label v-for="filter in filterOptions" :key="filter"><input v-model="filters" type="checkbox" :value="filter" :disabled="bmSaving" />{{ filter }}</label></aside>
   </div>
   <footer role="status">{{ displayRows.length }} 件表示<span>{{ status }}</span></footer>
+  <dialog ref="updateDialog" class="update-dialog" aria-labelledby="update-title" @cancel.prevent="cancelUpdate">
+   <p id="update-title">次の元ファイルを更新してもよろしいですか？</p>
+   <p class="update-path">{{ displaySourcePath }}</p>
+   <p v-if="updateError" class="error" role="alert">{{ updateError }}</p>
+   <div class="dialog-actions"><button :disabled="bmSaving" @click="updateSource">YES</button><button autofocus :disabled="bmSaving" @click="cancelUpdate">NO</button></div>
+  </dialog>
  </main>
 </template>
 
@@ -229,7 +271,14 @@ header { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bo
 .search button { flex-shrink:0; width:26px; height:26px; padding:0; border:1px solid #c7d5e5; border-radius:4px; background:#f6f9fc; cursor:pointer; }
 .actions { margin-left:auto; display:flex; gap:10px; align-items:center; }
 button { font:inherit; color:inherit; }
-.actions button { border:0; background:none; font-size:16px; cursor:pointer; }
+.actions .close-button { border:0; background:none; font-size:16px; cursor:pointer; }
+.update-button { padding:4px 14px; border:1px solid #2563a6; border-radius:4px; background:#2563a6; color:white; cursor:pointer; }
+.update-button:disabled { border-color:#c7d5e5; background:#f6f9fc; color:#63768b; }
+.update-dialog { position:fixed; inset:0; margin:auto; max-width:min(460px, calc(100vw - 48px)); max-height:calc(100dvh - 32px); box-sizing:border-box; overflow:auto; padding:16px; border:1px solid #c7d5e5; border-radius:6px; color:#263b50; font:12px/1.6 'Meiryo',sans-serif; }
+.update-dialog::backdrop { background:#0005; }
+.update-path { overflow-wrap:anywhere; }
+.dialog-actions { display:flex; justify-content:flex-end; gap:10px; }
+.dialog-actions button { min-width:70px; padding:4px 12px; cursor:pointer; }
 button:disabled { opacity:.45; cursor:default; }
 label { display:flex; gap:4px; align-items:center; }
 .body { display:flex; flex:1; min-height:0; gap:12px; padding:10px 12px; }

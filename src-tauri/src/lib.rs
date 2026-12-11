@@ -879,6 +879,7 @@ pub fn run() {
             open_bm_parameter,
             bm_parameter::read_bm_parameter,
             bm_parameter::edit_bm_parameter,
+            bm_parameter::update_bm_parameter,
             receipt::read_receipts,
             read_daily_report,
             open_diagnostic_log,

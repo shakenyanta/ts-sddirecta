@@ -47,7 +47,8 @@ async function view(t, initialValues = {}) {
   t.after(() => scope.stop());
   const source = readFileSync('src/pages/BmParameterView.vue', 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
   const ui = scope.run(() => compile(source + `
-    return { rows, displayRows, filters, search, differs, onEditFileBmRow, bmDraft, bmEditError, bmEdit, bmEditOptions, bmEditHint, bmEditIsBit, bmSaving, saveBmEdit, cancelBmEdit, key, loadError };
+    return { rows, displayRows, filters, search, differs, onEditFileBmRow, bmDraft, bmEditError, bmEdit, bmEditOptions, bmEditHint, bmEditIsBit, bmSaving, saveBmEdit, cancelBmEdit, key, loadError,
+      hasChanges, canUpdate, requestUpdate, cancelUpdate, updateSource, updateDialog, updateError, sourceBytes, workBytes, workPath };
   `, name => {
     if (name === 'vue') return { ...vue, onMounted: callback => { mount = callback; } };
     if (name.endsWith('/bmParameter')) return parameters;
@@ -60,6 +61,11 @@ async function view(t, initialValues = {}) {
         definition: readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'),
       };
       if (failSave) throw new Error('write failed');
+      if (command === 'update_bm_parameter') {
+        assert.equal(args.directory, 'fixture');
+        assert.deepEqual(args.expectedWork, bytes);
+        return { source: [...bytes], work: [...bytes], work_path: 'cache/rebased/FILE-BM.002' };
+      }
       assert.equal(command, 'edit_bm_parameter');
       assert.equal(args.path, 'cache/FILE-BM.002');
       assert.deepEqual(bytes.slice(args.address, args.address + args.expected.length), args.expected);
@@ -109,6 +115,55 @@ test('pen click renders enum choices, numeric input, and toggles the editor clos
   assert.match(await render(numeric), /<input/);
   assert.doesNotMatch(await render(numeric), /<select/);
   assert.equal(calls.length, 1);
+});
+
+test('update requires differences and YES; NO preserves pending edits; success refreshes comparison', async t => {
+  const { ui, calls } = await view(t);
+  const dialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  ui.updateDialog.value = dialog;
+  assert.equal(ui.canUpdate.value, false);
+  ui.requestUpdate();
+  assert.equal(dialog.open, false);
+  await ui.onEditFileBmRow(ui.rows.value[0]);
+  ui.bmDraft.value = '2';
+  await ui.saveBmEdit();
+  ui.search.value = 'no matching rows';
+  assert.equal(ui.displayRows.value.length, 0);
+  assert.equal(ui.canUpdate.value, true);
+  await ui.updateSource();
+  assert.equal(calls.filter(([name]) => name === 'update_bm_parameter').length, 0);
+  ui.requestUpdate();
+  assert.equal(dialog.open, true);
+  ui.cancelUpdate();
+  assert.equal(dialog.open, false);
+  assert.equal(ui.hasChanges.value, true);
+  assert.equal(calls.filter(([name]) => name === 'update_bm_parameter').length, 0);
+  ui.requestUpdate();
+  await ui.updateSource();
+  assert.equal(dialog.open, false);
+  assert.equal(ui.canUpdate.value, false);
+  assert.equal(ui.rows.value.filter(ui.differs).length, 0);
+  assert.equal(ui.workPath.value, 'cache/rebased/FILE-BM.002');
+  assert.equal(calls.filter(([name]) => name === 'update_bm_parameter').length, 1);
+});
+
+test('failed update preserves comparison and work edits and reports the error', async t => {
+  const { ui, fail } = await view(t);
+  ui.updateDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  await ui.onEditFileBmRow(ui.rows.value[0]);
+  ui.bmDraft.value = '2';
+  await ui.saveBmEdit();
+  const original = [...ui.sourceBytes.value];
+  const work = [...ui.workBytes.value];
+  fail();
+  ui.requestUpdate();
+  await ui.updateSource();
+  assert.match(ui.updateError.value, /write failed/);
+  assert.equal(ui.updateDialog.value.open, true);
+  assert.deepEqual(ui.sourceBytes.value, original);
+  assert.deepEqual(ui.workBytes.value, work);
+  assert.equal(ui.bmSaving.value, false);
+  assert.equal(ui.canUpdate.value, true);
 });
 
 test('work edit updates differences, filters, and leaves comparison snapshot unchanged', async t => {

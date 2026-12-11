@@ -19,14 +19,17 @@ fn root() -> Result<PathBuf, String> {
         .join("ts-sddirecta").join("tmp").join("bm-parameter"))
 }
 
+fn work_path(source_path: &Path, source: &[u8], cache_root: &Path) -> PathBuf {
+    let path_key = format!("{:x}", Sha256::digest(source_path.to_string_lossy().replace('/', "\\").to_lowercase().as_bytes()));
+    let content_key = format!("{:x}", Sha256::digest(source));
+    cache_root.join(path_key).join(content_key).join(NAME)
+}
+
 // Separate work copies by source path AND contents. A changed source never destroys edits.
 fn prepare(source_path: &Path, cache_root: &Path) -> Result<ParameterData, String> {
     let source = fs::read(source_path).map_err(|e| format!("元ファイルを読み込めません: {e}"))?;
-    let path_key = format!("{:x}", Sha256::digest(source_path.to_string_lossy().replace('/', "\\").to_lowercase().as_bytes()));
-    let content_key = format!("{:x}", Sha256::digest(&source));
-    let directory = cache_root.join(path_key).join(content_key);
-    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    let work_path = directory.join(NAME);
+    let work_path = work_path(source_path, &source, cache_root);
+    fs::create_dir_all(work_path.parent().unwrap()).map_err(|e| e.to_string())?;
     match fs::OpenOptions::new().write(true).create_new(true).open(&work_path) {
         Ok(mut file) => {
             if let Err(error) = file.write_all(&source).and_then(|_| file.sync_all()) {
@@ -88,9 +91,129 @@ pub async fn edit_bm_parameter(path: String, address: usize, expected: Vec<u8>, 
     }).await.map_err(|e| e.to_string())?
 }
 
+fn update_source(source_path: &Path, cache_root: &Path, expected_source: &[u8], expected_work: &[u8]) -> Result<ParameterData, String> {
+    let work = fs::read(work_path(source_path, expected_source, cache_root))
+        .map_err(|e| format!("作業ファイルを読み込めません: {e}"))?;
+    if work != expected_work {
+        return Err("作業ファイルが他の操作で変更されています。画面を開き直してください。".into());
+    }
+    if work.len() != expected_source.len() || work.is_empty() {
+        return Err("作業ファイルのサイズが不正です。更新できません。".into());
+    }
+    // Stage beside the original so replacement cannot leave a partially written file.
+    let mut staged = tempfile::NamedTempFile::new_in(source_path.parent().ok_or("元フォルダーがありません")?)
+        .map_err(|e| format!("更新ファイルを準備できません: {e}"))?;
+    staged.write_all(&work).and_then(|_| staged.as_file().sync_all())
+        .map_err(|e| format!("更新ファイルを保存できません: {e}"))?;
+    let current = fs::read(source_path).map_err(|e| format!("元ファイルを読み込めません: {e}"))?;
+    if current != expected_source {
+        return Err("元ファイルが他の操作で変更されています。画面を開き直してください。".into());
+    }
+    staged.persist(source_path).map_err(|e| format!("元ファイルを更新できません: {e}"))?;
+    // Explicit publication starts a new baseline, even when returning to a previously
+    // edited source value. Do not resurrect that value's old pending changes.
+    let reload = || -> Result<ParameterData, String> {
+        let mut data = prepare(source_path, cache_root)?;
+        if data.work != data.source {
+            let mut baseline = tempfile::NamedTempFile::new_in(Path::new(&data.work_path).parent().unwrap())
+                .map_err(|e| e.to_string())?;
+            baseline.write_all(&data.source).and_then(|_| baseline.as_file().sync_all()).map_err(|e| e.to_string())?;
+            baseline.persist(&data.work_path).map_err(|e| e.to_string())?;
+            data.work = data.source.clone();
+        }
+        Ok(data)
+    };
+    reload().map_err(|e| format!("元ファイルは更新しましたが、再読み込みに失敗しました。画面を開き直してください: {e}"))
+}
+
+#[tauri::command]
+pub async fn update_bm_parameter(directory: String, expected_source: Vec<u8>, expected_work: Vec<u8>) -> Result<ParameterData, String> {
+    if crate::sd_worker::is_busy() {
+        return Err("SD処理中です".into());
+    }
+    let _activity = crate::SdActivityGuard::acquire()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CACHE_LOCK.lock().map_err(|e| e.to_string())?;
+        let path = crate::source_directory::file_to_open(directory, NAME)?;
+        crate::diagnostics::record("INFO", &format!("BM parameter update started source={path:?}"));
+        let result = update_source(&path, &root()?, &expected_source, &expected_work);
+        crate::diagnostics::record(if result.is_ok() { "INFO" } else { "WARN" },
+            &format!("BM parameter update source={path:?} result={:?}", result.as_ref().map(|_| ()).map_err(String::as_str)));
+        result
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn updates_source_and_reopens_with_a_rebased_work_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join(NAME);
+        let cache = temp.path().join("cache");
+        fs::write(&source, [0x5a, 3]).unwrap();
+        let first = prepare(&source, &cache).unwrap();
+        edit(&cache, Path::new(&first.work_path), 0, &[0x5a], &[0x0a], None).unwrap();
+        let updated = update_source(&source, &cache, &[0x5a, 3], &[0x0a, 3]).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), [0x0a, 3]);
+        assert_eq!(updated.source, updated.work);
+        assert_ne!(first.work_path, updated.work_path);
+        assert_eq!(prepare(&source, &cache).unwrap().work, [0x0a, 3]);
+        edit(&cache, Path::new(&updated.work_path), 1, &[3], &[4], None).unwrap();
+        let next = update_source(&source, &cache, &[0x0a, 3], &[0x0a, 4]).unwrap();
+        assert_eq!(next.source, [0x0a, 4]);
+        assert_eq!(next.source, next.work);
+        edit(&cache, Path::new(&next.work_path), 0, &[0x0a], &[0x5a], None).unwrap();
+        edit(&cache, Path::new(&next.work_path), 1, &[4], &[3], None).unwrap();
+        let reverted = update_source(&source, &cache, &[0x0a, 4], &[0x5a, 3]).unwrap();
+        assert_eq!(reverted.source, [0x5a, 3]);
+        assert_eq!(reverted.work, reverted.source);
+        assert_eq!(prepare(&source, &cache).unwrap().work, [0x5a, 3]);
+    }
+
+    #[test]
+    fn refuses_stale_or_invalid_updates_without_overwriting_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join(NAME);
+        let cache = temp.path().join("cache");
+        fs::write(&source, [0x5a, 3]).unwrap();
+        let first = prepare(&source, &cache).unwrap();
+        fs::write(&first.work_path, [0x0a, 3]).unwrap();
+        assert!(update_source(&source, &cache, &[0x5a, 3], &[0x0b, 3]).is_err());
+        assert_eq!(fs::read(&source).unwrap(), [0x5a, 3]);
+        fs::write(&first.work_path, [0x0a]).unwrap();
+        assert!(update_source(&source, &cache, &[0x5a, 3], &[0x0a]).is_err());
+        assert_eq!(fs::read(&source).unwrap(), [0x5a, 3]);
+        fs::write(&first.work_path, [0x0a, 3]).unwrap();
+        fs::write(&source, [0x7a, 3]).unwrap();
+        assert!(update_source(&source, &cache, &[0x5a, 3], &[0x0a, 3]).is_err());
+        assert_eq!(fs::read(&source).unwrap(), [0x7a, 3]);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+        fs::remove_file(&source).unwrap();
+        assert!(update_source(&source, &cache, &[0x5a, 3], &[0x0a, 3]).is_err());
+        assert!(!source.exists());
+    }
+
+    #[test]
+    fn failed_replacement_keeps_original_and_pending_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join(NAME);
+        let cache = temp.path().join("cache");
+        fs::write(&source, [0x5a]).unwrap();
+        let first = prepare(&source, &cache).unwrap();
+        fs::write(&first.work_path, [0x0a]).unwrap();
+        let permissions = fs::metadata(&source).unwrap().permissions();
+        let mut read_only = permissions.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&source, read_only).unwrap();
+        let result = update_source(&source, &cache, &[0x5a], &[0x0a]);
+        fs::set_permissions(&source, permissions).unwrap();
+        assert!(result.is_err());
+        assert_eq!(fs::read(&source).unwrap(), [0x5a]);
+        assert_eq!(fs::read(&first.work_path).unwrap(), [0x0a]);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+    }
+
     #[test]
     fn preserves_source_edits_and_separates_changed_sources() {
         let temp = tempfile::tempdir().unwrap();
