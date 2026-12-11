@@ -35,7 +35,7 @@ test('navigator definitions decode enum, BCD, bit fields and skip missing data',
   assert.equal(diff.bmFieldDiffers([0xa8], [0xa4], 2, 3), true);
 });
 
-async function view(t, initialValues = {}) {
+async function view(t, initialValues = {}, filename = 'FILE-BM.002') {
   let mount;
   let failSave = false;
   const calls = [];
@@ -56,18 +56,22 @@ async function view(t, initialValues = {}) {
     if (name.endsWith('/gridColumnResize')) return { useGridColumnResize: () => ({ resizedWidths: vue.ref(null) }) };
     return { invoke: async (command, args) => {
       calls.push([command, args]);
-      if (command === 'read_bm_parameter') return {
-        source: [...bytes], work: [...bytes], source_path: 'source/FILE-BM.002', work_path: 'cache/FILE-BM.002',
-        definition: readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'),
-      };
+      if (command === 'read_bm_parameter') {
+        assert.equal(args.filename, filename);
+        return {
+          source: [...bytes], work: [...bytes], source_path: `source/${filename}`, work_path: `cache/${filename}`,
+          definition: readFileSync(`src-tauri/resources/${filename}.txt`, 'utf8'),
+        };
+      }
       if (failSave) throw new Error('write failed');
       if (command === 'update_bm_parameter') {
+        assert.equal(args.filename, filename);
         assert.equal(args.directory, 'fixture');
         assert.deepEqual(args.expectedWork, bytes);
-        return { source: [...bytes], work: [...bytes], work_path: 'cache/rebased/FILE-BM.002' };
+        return { source: [...bytes], work: [...bytes], work_path: `cache/rebased/${filename}` };
       }
       assert.equal(command, 'edit_bm_parameter');
-      assert.equal(args.path, 'cache/FILE-BM.002');
+      assert.equal(args.path, `cache/${filename}`);
       assert.deepEqual(bytes.slice(args.address, args.address + args.expected.length), args.expected);
       const replacement = args.mask == null ? args.replacement : [
         (bytes[args.address] & ~args.mask) | (args.replacement[0] & args.mask),
@@ -75,7 +79,7 @@ async function view(t, initialValues = {}) {
       bytes.splice(args.address, replacement.length, ...replacement);
       return [...bytes];
     } };
-  }, { directory: 'fixture' }));
+  }, { directory: 'fixture', filename }));
   const previousDocument = global.document;
   const previousInput = global.HTMLInputElement;
   global.HTMLInputElement = class {};
@@ -145,6 +149,44 @@ test('update requires differences and YES; NO preserves pending edits; success r
   assert.equal(ui.rows.value.filter(ui.differs).length, 0);
   assert.equal(ui.workPath.value, 'cache/rebased/FILE-BM.002');
   assert.equal(calls.filter(([name]) => name === 'update_bm_parameter').length, 1);
+});
+
+test('parameter1 opens, edits and updates the selected file', async t => {
+  const { ui, calls } = await view(t, {}, 'FILE-BM.001');
+  assert.equal(ui.loadError.value, '');
+  ui.updateDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  await ui.onEditFileBmRow(ui.rows.value[0]);
+  ui.bmDraft.value = '2';
+  await ui.saveBmEdit();
+  assert.equal(ui.hasChanges.value, true);
+  ui.requestUpdate();
+  await ui.updateSource();
+  assert.equal(ui.updateError.value, '');
+  assert.equal(ui.hasChanges.value, false);
+  assert.equal(ui.workPath.value, 'cache/rebased/FILE-BM.001');
+  assert.equal(calls.filter(([name]) => name === 'update_bm_parameter').length, 1);
+});
+
+test('both parameter files show the details icon and retain individual information', async () => {
+  const { descriptor } = parse(readFileSync('src/components/OptionGrid.vue', 'utf8'));
+  const Grid = compile(compileScript(descriptor, { id: 'bm-grid-test', inlineTemplate: true }).content, name => {
+    if (name.endsWith('/gridColumnResize')) return { useGridColumnResize: () => ({ resizedWidths: vue.ref(null) }) };
+    if (name.endsWith('/fileTimestamp')) return { formatFileTimestamp: () => '' };
+    return require(name);
+  }).default;
+  for (const variant of ['files', 'output']) {
+    for (const filename of ['FILE-BM.001', 'FILE-BM.002', 'FILE-BM.003']) {
+      for (const disabled of [false, true]) {
+        const html = await renderToString(vue.createSSRApp(Grid, {
+          files: [{ filename, description: '', individualInfo: '03 06 07' }], directory: 'fixture', variant, disabled,
+        }));
+        assert.ok(html.includes('03 06 07'));
+        const button = html.match(/<button[^>]*class="details-button"[^>]*>/)?.[0];
+        assert.equal(!!button, filename !== 'FILE-BM.003');
+        if (button) assert.equal(button.includes('disabled'), disabled);
+      }
+    }
+  }
 });
 
 test('failed update preserves comparison and work edits and reports the error', async t => {

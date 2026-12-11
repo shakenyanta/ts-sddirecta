@@ -2,7 +2,16 @@ use std::{fs, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
 const NAME: &str = "FILE-BM.002";
+
+pub(crate) fn definition(filename: &str) -> Result<&'static str, String> {
+    match filename {
+        "FILE-BM.001" => Ok(include_str!("../resources/FILE-BM.001.txt")),
+        "FILE-BM.002" => Ok(include_str!("../resources/FILE-BM.002.txt")),
+        _ => Err(format!("未対応のFILE-BMファイルです: {filename}")),
+    }
+}
 static CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Serialize)]
@@ -22,11 +31,12 @@ fn root() -> Result<PathBuf, String> {
 fn work_path(source_path: &Path, source: &[u8], cache_root: &Path) -> PathBuf {
     let path_key = format!("{:x}", Sha256::digest(source_path.to_string_lossy().replace('/', "\\").to_lowercase().as_bytes()));
     let content_key = format!("{:x}", Sha256::digest(source));
-    cache_root.join(path_key).join(content_key).join(NAME)
+    cache_root.join(path_key).join(content_key).join(source_path.file_name().unwrap())
 }
 
 // Separate work copies by source path AND contents. A changed source never destroys edits.
 fn prepare(source_path: &Path, cache_root: &Path) -> Result<ParameterData, String> {
+    let definition = definition(source_path.file_name().and_then(|s| s.to_str()).unwrap_or(""))?;
     let source = fs::read(source_path).map_err(|e| format!("元ファイルを読み込めません: {e}"))?;
     let work_path = work_path(source_path, &source, cache_root);
     fs::create_dir_all(work_path.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -46,15 +56,16 @@ fn prepare(source_path: &Path, cache_root: &Path) -> Result<ParameterData, Strin
         source, work,
         source_path: source_path.to_string_lossy().into_owned(),
         work_path: work_path.to_string_lossy().into_owned(),
-        definition: include_str!("../resources/FILE-BM.002.txt"),
+        definition,
     })
 }
 
 #[tauri::command]
-pub async fn read_bm_parameter(directory: String) -> Result<ParameterData, String> {
+pub async fn read_bm_parameter(directory: String, filename: String) -> Result<ParameterData, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = CACHE_LOCK.lock().map_err(|e| e.to_string())?;
-        let path = crate::source_directory::file_to_open(directory, NAME)?;
+        definition(&filename)?;
+        let path = crate::source_directory::file_to_open(directory, &filename)?;
         let result = prepare(&path, &root()?);
         match &result {
             Ok(data) => crate::diagnostics::record("INFO", &format!("BM parameter loaded source={:?} work={:?} bytes={}", data.source_path, data.work_path, data.work.len())),
@@ -68,8 +79,8 @@ fn edit(cache_root: &Path, path: &Path, address: usize, expected: &[u8], replace
     let cache_root = cache_root.canonicalize().map_err(|e| e.to_string())?;
     let target = path.canonicalize().map_err(|e| e.to_string())?;
     let relative = target.strip_prefix(&cache_root).map_err(|_| "作業フォルダー以外は編集できません")?;
-    if relative.components().count() != 3 || target.file_name().and_then(|s| s.to_str()) != Some(NAME) {
-        return Err("作業フォルダーのFILE-BM.002のみ編集できます".into());
+    if relative.components().count() != 3 || definition(target.file_name().and_then(|s| s.to_str()).unwrap_or("")).is_err() {
+        return Err("作業フォルダーのFILE-BM.001・FILE-BM.002のみ編集できます".into());
     }
     let mut file = fs::OpenOptions::new().read(true).write(true).open(target).map_err(|e| e.to_string())?;
     let mut data = Vec::new();
@@ -127,14 +138,15 @@ fn update_source(source_path: &Path, cache_root: &Path, expected_source: &[u8], 
 }
 
 #[tauri::command]
-pub async fn update_bm_parameter(directory: String, expected_source: Vec<u8>, expected_work: Vec<u8>) -> Result<ParameterData, String> {
+pub async fn update_bm_parameter(directory: String, filename: String, expected_source: Vec<u8>, expected_work: Vec<u8>) -> Result<ParameterData, String> {
     if crate::sd_worker::is_busy() {
         return Err("SD処理中です".into());
     }
     let _activity = crate::SdActivityGuard::acquire()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = CACHE_LOCK.lock().map_err(|e| e.to_string())?;
-        let path = crate::source_directory::file_to_open(directory, NAME)?;
+        definition(&filename)?;
+        let path = crate::source_directory::file_to_open(directory, &filename)?;
         crate::diagnostics::record("INFO", &format!("BM parameter update started source={path:?}"));
         let result = update_source(&path, &root()?, &expected_source, &expected_work);
         crate::diagnostics::record(if result.is_ok() { "INFO" } else { "WARN" },
@@ -146,6 +158,31 @@ pub async fn update_bm_parameter(directory: String, expected_source: Vec<u8>, ex
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parameter1_uses_its_definition_and_updates_only_its_own_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let first = temp.path().join("FILE-BM.001");
+        let second = temp.path().join("FILE-BM.002");
+        fs::write(&first, [3, 6]).unwrap();
+        fs::write(&second, [3, 6]).unwrap();
+        let data = prepare(&first, &cache).unwrap();
+        let other = prepare(&second, &cache).unwrap();
+        assert_eq!(data.definition, include_str!("../resources/FILE-BM.001.txt"));
+        assert_eq!(other.definition, include_str!("../resources/FILE-BM.002.txt"));
+        assert_eq!(Path::new(&data.work_path).file_name().unwrap(), "FILE-BM.001");
+        assert_ne!(data.work_path, other.work_path);
+        edit(&cache, Path::new(&data.work_path), 1, &[6], &[7], None).unwrap();
+        let updated = update_source(&first, &cache, &[3, 6], &[3, 7]).unwrap();
+        assert_eq!(updated.source, [3, 7]);
+        assert_eq!(updated.work, updated.source);
+        assert_eq!(fs::read(&second).unwrap(), [3, 6]);
+        assert_eq!(fs::read(other.work_path).unwrap(), [3, 6]);
+        for invalid in ["FILE-BM.003", "../FILE-BM.001", ""] {
+            assert!(definition(invalid).is_err());
+        }
+    }
+
     #[test]
     fn updates_source_and_reopens_with_a_rebased_work_copy() {
         let temp = tempfile::tempdir().unwrap();

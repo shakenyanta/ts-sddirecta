@@ -320,19 +320,21 @@ async fn open_receipt(directory: String, app: tauri::AppHandle) -> Result<(), St
 }
 
 #[tauri::command]
-async fn open_bm_parameter(directory: String, app: tauri::AppHandle) -> Result<(), String> {
+async fn open_bm_parameter(directory: String, filename: String, app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if EXIT_WAITING.load(Ordering::SeqCst) || WRITE_RUNNING.load(Ordering::SeqCst) || sd_worker::is_busy() {
         return Err("SD処理中または終了処理中です".into());
     }
+    bm_parameter::definition(&filename)?;
     let checked_directory = directory.clone();
+    let checked_filename = filename.clone();
     tauri::async_runtime::spawn_blocking(move || {
         source_directory::file_to_open(
             checked_directory,
-            "FILE-BM.002",
+            &checked_filename,
         )
     }).await.map_err(|e| e.to_string())??;
-    let label = format!("bm-parameter-{}", directory.as_bytes().iter()
+    let label = format!("bm-parameter-{}-{}", filename.replace('.', "-"), directory.as_bytes().iter()
         .map(|byte| format!("{byte:02x}")).collect::<String>());
     if let Some(window) = app.get_webview_window(&label) {
         window.unminimize().map_err(|e| e.to_string())?;
@@ -340,9 +342,10 @@ async fn open_bm_parameter(directory: String, app: tauri::AppHandle) -> Result<(
     }
     let mut query = tauri::Url::parse("http://localhost/").map_err(|e| e.to_string())?;
     query.query_pairs_mut().append_pair("directory", &directory);
+    query.query_pairs_mut().append_pair("filename", &filename);
     let url = format!("index.html#/bm-parameter?{}", query.query().unwrap_or_default());
     let window = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
-        .title("FILE-BMパラメータ - FILE-BM.002")
+        .title(format!("FILE-BMパラメータ - {filename}"))
         .inner_size(900.0, 600.0)
         .min_inner_size(480.0, 300.0)
         .resizable(true)
@@ -353,7 +356,7 @@ async fn open_bm_parameter(directory: String, app: tauri::AppHandle) -> Result<(
         window.maximize().map_err(|e| e.to_string())?;
     }
     window.show().map_err(|e| e.to_string())?;
-    diagnostics::record("INFO", &format!("BM parameter window opened directory={directory:?}"));
+    diagnostics::record("INFO", &format!("BM parameter window opened directory={directory:?} filename={filename}"));
     Ok(())
 }
 

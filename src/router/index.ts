@@ -8,7 +8,10 @@ const router = createRouter({
     {
       path: "/bm-parameter",
       component: () => import("../pages/BmParameterView.vue"),
-      props: route => ({ directory: typeof route.query.directory === 'string' ? route.query.directory : '' }),
+      props: route => ({
+        directory: typeof route.query.directory === 'string' ? route.query.directory : '',
+        filename: typeof route.query.filename === 'string' ? route.query.filename : 'FILE-BM.002',
+      }),
     },
     {
       path: "/receipt",

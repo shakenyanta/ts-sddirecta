@@ -12,7 +12,7 @@ interface GridFile {
 }
 const props = defineProps<{ files: GridFile[]; otherFiles?: GridFile[]; otherFilesLoading?: boolean; otherFilesError?: string;
     directory: string; disabled?: boolean; variant?: 'files' | 'output' }>();
-const emit = defineEmits<{ openReceipt: []; openBmParameter: []; openFile: [filename: string]; openOtherFile: [filename: string]; analyzeDailyReport: [filename: string] }>();
+const emit = defineEmits<{ openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; analyzeDailyReport: [filename: string] }>();
 
 function formatFileSize(bytes: number): string {
     const units = ['バイト', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
@@ -186,12 +186,12 @@ const backgroundColumns = computed(() => columns.value
                         </template>
                         <template v-else-if="column.label === '説明'">{{ file.description }}</template>
                         <template v-else-if="column.label === '個別情報'">
-                            <span v-if="file.filename === 'FILE-BQ.001' || file.filename === 'FILE-BM.002'" class="individual-info-with-details">
-                                <span v-if="file.filename === 'FILE-BM.002'" class="individual-info-text">{{ file.individualInfo }}</span>
+                            <span v-if="file.filename === 'FILE-BQ.001' || file.filename === 'FILE-BM.001' || file.filename === 'FILE-BM.002'" class="individual-info-with-details">
+                                <span v-if="file.filename !== 'FILE-BQ.001'" class="individual-info-text">{{ file.individualInfo }}</span>
                                 <button type="button" class="details-button" :disabled="disabled"
                                     :title="file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示'"
                                     :aria-label="file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示'"
-                                    @click.stop="file.filename === 'FILE-BQ.001' ? emit('openReceipt') : emit('openBmParameter')">
+                                    @click.stop="file.filename === 'FILE-BQ.001' ? emit('openReceipt') : emit('openBmParameter', file.filename)">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <path d="M3 5h15M3 10h8M3 15h5" />

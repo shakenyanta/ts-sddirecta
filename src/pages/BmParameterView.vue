@@ -5,7 +5,7 @@ import BmInlineEditor from '../components/BmInlineEditor.vue';
 import { parseBmDefText, createFileBmParameterRows, type BmDefMap, type FileBmParameterRow, type BmEditTarget } from '../utils/bmParameter';
 import { bmFieldDiffers } from '../utils/bmDiff';
 import { useGridColumnResize } from '../utils/gridColumnResize';
-const props = defineProps<{ directory: string }>();
+const props = defineProps<{ directory: string; filename?: string }>();
 const definition = ref<BmDefMap>({});
 const sourceBytes = ref<number[]>([]);
 const workBytes = ref<number[]>([]);
@@ -76,7 +76,7 @@ async function updateSource() {
   status.value = '元ファイルを更新中…';
   try {
     const data = await invoke<{ source: number[]; work: number[]; work_path: string }>('update_bm_parameter', {
-      directory: props.directory, expectedSource: sourceBytes.value, expectedWork: workBytes.value,
+      directory: props.directory, filename: props.filename ?? 'FILE-BM.002', expectedSource: sourceBytes.value, expectedWork: workBytes.value,
     });
     sourceBytes.value = data.source;
     workBytes.value = data.work;
@@ -209,7 +209,7 @@ watch(filters, cancelBmEdit, { deep: true });
 watch(search, cancelBmEdit);
 onMounted(async () => {
   try {
-    const data = await invoke<{ source: number[]; work: number[]; source_path: string; work_path: string; definition: string }>('read_bm_parameter', { directory: props.directory });
+    const data = await invoke<{ source: number[]; work: number[]; source_path: string; work_path: string; definition: string }>('read_bm_parameter', { directory: props.directory, filename: props.filename ?? 'FILE-BM.002' });
     definition.value = parseBmDefText(data.definition);
     sourceBytes.value = data.source;
     workBytes.value = data.work;
