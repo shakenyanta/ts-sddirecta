@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import BmInlineEditor from '../components/BmInlineEditor.vue';
 import { parseBmDefText, createFileBmParameterRows, type BmDefMap, type FileBmParameterRow, type BmEditTarget } from '../utils/bmParameter';
 import { bmFieldDiffers } from '../utils/bmDiff';
@@ -222,7 +221,6 @@ onMounted(async () => {
     status.value = '';
   }
 });
-async function close() { if (!bmSaving.value) await getCurrentWindow().close(); }
 </script>
 
 <template>
@@ -233,7 +231,7 @@ async function close() { if (!bmSaving.value) await getCurrentWindow().close(); 
     <input id="bm-search" v-model="search" :disabled="bmSaving" type="text" placeholder="項目名・アドレス・値の説明を検索" autocomplete="off" spellcheck="false" @keydown.esc.stop.prevent="search = ''" />
     <button type="button" :disabled="!search || bmSaving" aria-label="検索を解除" title="検索を解除" @click="search = ''">×</button>
    </div>
-   <div class="actions"><button class="update-button" :disabled="!canUpdate" @click="requestUpdate">更新</button><button class="close-button" :disabled="bmSaving" aria-label="閉じる" @click="close">×</button></div>
+   <div class="actions"><button class="update-button" :disabled="!canUpdate" @click="requestUpdate">更新</button></div>
   </header>
   <p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
   <div v-else class="body">
@@ -271,7 +269,6 @@ header { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bo
 .search button { flex-shrink:0; width:26px; height:26px; padding:0; border:1px solid #c7d5e5; border-radius:4px; background:#f6f9fc; cursor:pointer; }
 .actions { margin-left:auto; display:flex; gap:10px; align-items:center; }
 button { font:inherit; color:inherit; }
-.actions .close-button { border:0; background:none; font-size:16px; cursor:pointer; }
 .update-button { padding:4px 14px; border:1px solid #2563a6; border-radius:4px; background:#2563a6; color:white; cursor:pointer; }
 .update-button:disabled { border-color:#c7d5e5; background:#f6f9fc; color:#63768b; }
 .update-dialog { position:fixed; inset:0; margin:auto; max-width:min(460px, calc(100vw - 48px)); max-height:calc(100dvh - 32px); box-sizing:border-box; overflow:auto; padding:16px; border:1px solid #c7d5e5; border-radius:6px; color:#263b50; font:12px/1.6 'Meiryo',sans-serif; }
