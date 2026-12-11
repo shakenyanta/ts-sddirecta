@@ -17,6 +17,89 @@ function compile(source, requireModule = require, props) {
 const parameters = compile(readFileSync('src/utils/bmParameter.ts', 'utf8'));
 const diff = compile(readFileSync('src/utils/bmDiff.ts', 'utf8'));
 
+test('TS01 decodes its own device, voice, receipt and payment addresses', () => {
+  const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.001.txt', 'utf8'));
+  const bytes = Array(0x200).fill(0xff);
+  for (const [address, value] of Object.entries({
+    1: 0x11, 3: 2, 4: 8, 6: 8, 7: 0xf, 8: 1, 9: 0,
+    0xa: 0x15, 0xb: 0x16, 0x58: 0x10, 0x90: 0x30, 0xa0: 0,
+    0xb7: 0, 0xb8: 0, 0xc2: 2, 0xc3: 0, 0xc5: 2, 0xc6: 0, 0xc7: 0,
+  })) bytes[Number(address)] = value;
+  const rows = parameters.createFileBmParameterRows(bytes, defs);
+  const at = address => rows.find(row => row.address === address);
+  assert.match(at(1).meaning, /大阪/);
+  assert.match(at(3).meaning, /B方式/);
+  assert.equal(at(4).meaning, 'AT3100 Edy');
+  assert.match(at(6).meaning, /MFIB/);
+  assert.equal(at(7).meaning, 'TAIB');
+  assert.match(at(8).meaning, /スマホクレジットあり/);
+  assert.match(at(9).meaning, /Suicaなし/);
+  assert.equal(at(0xa).meaning, 'SEIKO');
+  assert.equal(at(0xb).meaning, 'Square');
+  assert.equal(at(0x58).meaning, '空車なし・実車あり');
+  const voices = rows.filter(row => /^音声番号/.test(row.label));
+  assert.deepEqual(voices.map(row => row.address), Array.from({ length: 20 }, (_, i) => 0x81 + i));
+  assert.match(at(0x90).label, /^音声番号15/);
+  assert.equal(at(0x90).valueText, '30');
+  assert.match(at(0xa0).label, /領収書自動印字/);
+  assert.equal(at(0xa0).meaning, '有');
+  assert.equal(defs[0xb7].length, 1);
+  assert.equal(defs[0xb8].length, 1);
+  assert.equal(at(0xb8).editTarget.entry.bitLow, undefined);
+  assert.match(at(0xc2).meaning, /東京無線.*26/);
+  assert.match(at(0xc3).meaning, /実車・支払/);
+  assert.match(at(0xc5).meaning, /割付けなし/);
+  assert.match(at(0xc6).meaning, /テンキー入力/);
+  assert.equal(at(0xc7).meaning, '記録する');
+  for (const address of [0xc, 0x1e, 0x47, 0x5c, 0x65, 0x68, 0xd0, 0x180]) assert.equal(defs[address], undefined);
+  assert.equal(parameters.createFileBmParameterRows(Array(0x90).fill(0), defs).some(row => row.address === 0x90), false);
+  const ts02 = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
+  assert.match(ts02[0xaa][0].label, /領収書自動印字/);
+  assert.equal(ts02[0x77], undefined);
+});
+
+test('TS01 switch colors and DeNA bit edits preserve adjacent settings', async t => {
+  const { ui, calls } = await view(t, { [0x77]: 0x21, [0x96]: 0x34, [0xc4]: 0xff }, 'FILE-BM.001');
+  for (const [address, bitLow, draft, expected] of [
+    [0x77, 4, '7', 0x71], [0x77, 0, '2', 0x72],
+    [0x96, 4, '6', 0x64], [0xc4, 2, '0', 0xfb], [0xc4, 3, '0', 0xf3],
+  ]) {
+    const row = ui.rows.value.find(row => row.address === address && row.editTarget.entry.bitLow === bitLow);
+    await ui.onEditFileBmRow(row);
+    ui.bmDraft.value = draft;
+    await ui.saveBmEdit();
+    assert.equal(ui.bmEditError.value, '');
+    assert.equal(ui.workBytes.value[address], expected);
+    assert.equal(calls.at(-1)[1].address, address);
+  }
+  assert.equal(ui.sourceBytes.value[0x77], 0x21);
+  assert.equal(ui.sourceBytes.value[0xc4], 0xff);
+});
+
+test('TS01 BCD amounts, rest counts and paper feed reject invalid input without saving', async t => {
+  const { ui, calls } = await view(t, {}, 'FILE-BM.001');
+  for (const [address, draft, expected] of [
+    [0x13, '123450', [0x12, 0x34, 0x50]],
+    [0x25, '999990', [0x00, 0x99, 0x99, 0x90]],
+    [0x34, '9', [0x09]], [0xa6, '8', [0x08]], [0x6d, 'FF', [0xff]],
+  ]) {
+    await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === address));
+    ui.bmDraft.value = draft;
+    await ui.saveBmEdit();
+    assert.equal(ui.bmEditError.value, '');
+    assert.deepEqual(calls.at(-1)[1].replacement, expected);
+  }
+  for (const [address, draft] of [[0x13, '123451'], [0x25, '1000000'], [0x34, '10'], [0xa6, '10']]) {
+    await ui.onEditFileBmRow(ui.rows.value.find(row => row.address === address));
+    const before = calls.length;
+    ui.bmDraft.value = draft;
+    await ui.saveBmEdit();
+    assert.ok(ui.bmEditError.value);
+    assert.equal(calls.length, before);
+    ui.cancelBmEdit();
+  }
+});
+
 test('navigator definitions decode enum, BCD, bit fields and skip missing data', () => {
   const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
   const bytes = Array(0x200).fill(0);
@@ -373,8 +456,9 @@ test('new bit editors preserve neighboring settings and new numeric editors vali
   assert.equal(ui.rows.value.find(row => row.address === 0x169).meaning, '自動再送しない');
 });
 
-test('definitions have unique fields and no overlapping byte or bit ownership', () => {
-  const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
+for (const filename of ['FILE-BM.001', 'FILE-BM.002']) {
+test(`${filename} definitions have unique fields and no overlapping byte or bit ownership`, () => {
+  const defs = parameters.parseBmDefText(readFileSync(`src-tauri/resources/${filename}.txt`, 'utf8'));
   const ownership = new Map();
   for (const [start, entries] of Object.entries(defs)) {
     const fields = new Set();
@@ -392,6 +476,8 @@ test('definitions have unique fields and no overlapping byte or bit ownership', 
     }
   }
 });
+
+}
 
 test('struck-out workbook items and value rules stay disabled without removing active fields', () => {
   const defs = parameters.parseBmDefText(readFileSync('src-tauri/resources/FILE-BM.002.txt', 'utf8'));
