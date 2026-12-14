@@ -148,7 +148,14 @@ function displayHistoryPath(path: string) {
 async function selectRegisteredFolder(folder: string) {
 	if (disposed || historyBusy.value) return;
 	setOptionTab('files');
+	const current = generation + 1;
 	await initializeSource([folder], undefined, false, 'registered');
+	if (disposed || closing.value || current !== generation || pathError.value) return;
+	const path = folderPathAt(sourceDirectory.value, splitFolderPath(sourceDirectory.value).length - 1);
+	const node = folderNodes.value.get(path);
+	if (!node) return;
+	node.expanded = true;
+	await loadChildFolders(path, true);
 }
 
 function editHistoryPathRules() {

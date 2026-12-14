@@ -1545,6 +1545,67 @@ test('registered folder selection loads files and rejects selection while busy o
   assert.equal(resolved.length, 1);
 });
 
+test('only registered folder selection lists immediate children, including without CSV and with input fallback', async () => {
+  const folder = String.raw`\\server\share\各社設定`;
+  for (const exists of [true, false]) {
+    const listings = [];
+    const ui = view(backend({
+      check_startup_csv: () => exists,
+      list_child_folders: ({ directory }) => { listings.push(directory); return ['input', '01.会社', '02.会社']; },
+    }));
+    await ui.selectRegisteredFolder(folder);
+    assert.deepEqual(listings, [folder]);
+    assert.equal(ui.sourceDirectory.value, folder);
+    assert.equal(ui.folderNodes.value.get(folder).expanded, true);
+    assert.equal(ui.folderNodes.value.get(folder).childrenListed, true);
+    assert.ok(ui.visibleFolders.value.some(({ node }) => node.path === folder + '\\01.会社'));
+    assert.equal(ui.folderNodes.value.get(folder + '\\01.会社').expanded, false);
+    assert.equal(ui.folderNodes.value.get(folder + '\\01.会社').loaded, false);
+    for (const source of ['drop', 'paste', 'history']) {
+      await ui.initializeSource([folder], undefined, false, source);
+      assert.equal(ui.folderNodes.value.get(folder).childrenListed, false);
+    }
+    await ui.initializeSource(undefined, folder);
+    assert.equal(ui.folderNodes.value.get(folder).childrenListed, false);
+    assert.deepEqual(listings, [folder]);
+    ui.unmount();
+  }
+});
+
+test('registered folder child listing failure keeps loaded files and can be retried with the arrow', async () => {
+  let fail = true;
+  const folder = 'C:\\registered';
+  const ui = view(backend({
+    find_dictionary_files: () => ({ files: ['FILE-AA.001'], from_input: false }),
+    list_child_folders: () => { if (fail) throw new Error('access denied'); return ['child']; },
+  }));
+  await ui.selectRegisteredFolder(folder);
+  assert.equal(ui.writeFiles.value.length, 1);
+  assert.equal(ui.folderNodes.value.get(folder).expanded, true);
+  assert.ok(ui.messages.value.some(m => m.warning && m.text.includes('子フォルダー一覧を取得できませんでした')));
+  fail = false;
+  await ui.toggleFolder(folder);
+  await ui.toggleFolder(folder);
+  assert.ok(ui.visibleFolders.value.some(({ node }) => node.path === folder + '\\child'));
+  ui.unmount();
+});
+
+test('superseded registered folder selection does not expand the newer source', async () => {
+  let resolve;
+  const listings = [];
+  const ui = view(backend({
+    resolve_drop_directory: () => new Promise(done => { resolve = done; }),
+    list_child_folders: ({ directory }) => { listings.push(directory); return ['child']; },
+  }));
+  const selection = ui.selectRegisteredFolder('C:\\old');
+  await ui.initializeSource(undefined, 'C:\\new');
+  resolve('C:\\old');
+  await selection;
+  assert.equal(ui.sourceDirectory.value, 'C:\\new');
+  assert.deepEqual(listings, []);
+  ui.unmount();
+});
+
 test('unfiltered registered folders display direct files independently of TS matches and input fallback', async () => {
   const calls = [];
   const ui = view(backend({
