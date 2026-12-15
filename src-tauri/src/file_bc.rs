@@ -175,48 +175,31 @@ pub fn for_files(
     let selected_bc = if bc.len() == 1 {
         bc.first()
     } else if bc.len() > 1 {
-        // Check the actual folder, including HEX files outside the grid.
-        // Both MAIN variants present is ambiguous, even if only one BC matches.
-        let main_files: Vec<_> = ["TS-MAIN2.HEX", "TS-MAIN3.HEX"]
-            .into_iter()
-            .filter(|main| {
-                entries.iter().any(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(main)
-                        && entry.file_type().is_ok_and(|kind| kind.is_file())
-                })
-            })
-            .collect();
-        match main_files.as_slice() {
-            [main] => {
-                let expected = if *main == "TS-MAIN2.HEX" {
-                    "FILE-BC.002"
-                } else {
-                    "FILE-BC.003"
-                };
-                let selected = bc.iter().find(|name| name.eq_ignore_ascii_case(expected));
-                if let Some(name) = selected {
-                    crate::diagnostics::record(
-                        "INFO",
-                        &format!(
-                            "file update info: directory={} main={main} selected_bc={name} (自動選択)",
-                            directory.display()
-                        ),
-                    );
-                } else {
-                    result.warnings.push(format!(
-                        "{main}に対応する{expected}がないためFILE-BCを自動選択できません"
-                    ));
+        let selected = bc
+            .iter()
+            .filter_map(|name| {
+                let extension = Path::new(name).extension()?.to_str()?;
+                if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
                 }
-                selected
-            }
-            _ => {
-                result.warnings.push("TS-MAIN2.HEXとTS-MAIN3.HEXのどちらか一方だけがある場合に限りFILE-BCを自動選択します".into());
-                None
-            }
+                Some((extension.parse::<u64>().ok()?, name))
+            })
+            .max_by_key(|(number, _)| *number)
+            .map(|(_, name)| name);
+        if let Some(name) = selected {
+            crate::diagnostics::record(
+                "INFO",
+                &format!(
+                    "file update info: directory={} selected_bc={name} (拡張子の数値が最大のファイルを自動選択)",
+                    directory.display()
+                ),
+            );
+        } else {
+            result
+                .warnings
+                .push("数値の拡張子を持つFILE-BCがないため自動選択できません".into());
         }
+        selected
     } else {
         None
     };
@@ -472,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_and_multiple_files_warn_independently_and_do_not_select_bc() {
+    fn missing_and_multiple_files_warn_independently() {
         let dir = tempfile::tempdir().unwrap();
         let result = load(dir.path(), &["FILE-BO.001"]);
         assert_eq!(
@@ -508,61 +491,69 @@ mod tests {
                     && w.contains(&format!("{base}.001"))
                     && w.contains(&format!("{base}.002"))));
         }
+        assert_eq!(result.files["FILE-BO.001"][0].update_ver, "260101_00");
+    }
+
+    #[test]
+    fn multiple_bc_selects_largest_numeric_extension_independently_of_main_files() {
+        for extensions in [
+            vec!["001", "002", "003"],
+            vec!["001", "003"],
+            vec!["2", "9", "10"],
+        ] {
+            for mains in [
+                vec![],
+                vec!["TS-MAIN2.HEX"],
+                vec!["TS-MAIN3.HEX"],
+                vec!["TS-MAIN2.HEX", "TS-MAIN3.HEX"],
+            ] {
+                let dir = setup();
+                let mut names = vec!["FILE-BO.001".to_string()];
+                for (index, extension) in extensions.iter().enumerate() {
+                    let name = format!("file-bc.{extension}");
+                    fs::write(
+                        dir.path().join(&name),
+                        record("03", &format!("26010{}00", index + 1), "02", "03"),
+                    )
+                    .unwrap();
+                    names.push(name);
+                }
+                for main in mains {
+                    fs::write(dir.path().join(main), []).unwrap();
+                }
+                let files: Vec<_> = names.iter().map(String::as_str).collect();
+                let result = load(dir.path(), &files);
+                let info = &result.files["FILE-BO.001"][0];
+                assert_eq!(
+                    (&*info.update_ver, &*info.condition, &*info.car_type),
+                    (&*format!("26010{}_00", extensions.len()), "02", "03")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multiple_bc_ignores_non_numeric_extensions_backups_and_directories() {
+        let dir = setup();
+        fs::write(
+            dir.path().join("FILE-BC.002"),
+            record("03", "26010200", "01", "02"),
+        )
+        .unwrap();
+        for name in ["FILE-BC.txt", "FILE-BC.999.bak", "FILE-BC.+999"] {
+            fs::write(dir.path().join(name), record("03", "26010900", "02", "03")).unwrap();
+        }
+        fs::create_dir(dir.path().join("FILE-BC.999")).unwrap();
+        let result = load(
+            dir.path(),
+            &["FILE-BO.001", "FILE-BC.002", "FILE-BC.txt", "FILE-BC.+999"],
+        );
+        assert_eq!(result.files["FILE-BO.001"][0].update_ver, "260102_00");
+
+        fs::remove_file(dir.path().join("FILE-BC.002")).unwrap();
+        let result = load(dir.path(), &["FILE-BO.001", "FILE-BC.txt", "FILE-BC.+999"]);
         assert!(result.files["FILE-BO.001"][0].update_ver.is_empty());
-    }
-
-    #[test]
-    fn multiple_bc_selects_matching_main_variant_case_insensitively() {
-        for (main, expected_ver, expected_condition, expected_car) in [
-            ("ts-main2.hex", "260102_00", "01", "02"),
-            ("TS-MAIN3.HEX", "260103_00", "02", "03"),
-        ] {
-            let dir = setup();
-            fs::write(
-                dir.path().join("file-bc.002"),
-                record("11", "26010200", "01", "02"),
-            )
-            .unwrap();
-            fs::write(
-                dir.path().join("FILE-BC.003"),
-                record("11", "26010300", "02", "03"),
-            )
-            .unwrap();
-            fs::write(dir.path().join(main), []).unwrap();
-            let result = load(dir.path(), &[main, "file-bc.002", "FILE-BC.003"]);
-            let info = &result.files[main][0];
-            assert_eq!(
-                (&*info.update_ver, &*info.condition, &*info.car_type),
-                (expected_ver, expected_condition, expected_car)
-            );
-        }
-    }
-
-    #[test]
-    fn multiple_bc_does_not_guess_when_main_is_ambiguous_or_matching_bc_is_missing() {
-        for mains in [
-            vec![],
-            vec!["TS-MAIN.HEX"],
-            vec!["TS-MAIN3.HEX.bak"],
-            vec!["TS-MAIN2.HEX"],
-            vec!["TS-MAIN2.HEX", "TS-MAIN3.HEX"],
-        ] {
-            let dir = setup();
-            for name in ["FILE-BC.001", "FILE-BC.003"] {
-                fs::write(dir.path().join(name), record("11", "26010300", "02", "03")).unwrap();
-            }
-            for main in mains {
-                fs::write(dir.path().join(main), []).unwrap();
-            }
-            // MAIN files outside the grid must also be considered for ambiguity.
-            let result = load(dir.path(), &["TS-MAIN3.HEX", "FILE-BC.001", "FILE-BC.003"]);
-            let info = &result.files["TS-MAIN3.HEX"][0];
-            assert_eq!(info.update_no, "11");
-            assert!(
-                info.update_ver.is_empty() && info.condition.is_empty() && info.car_type.is_empty()
-            );
-            assert!(result.warnings.iter().any(|w| w.contains("自動選択")));
-        }
+        assert!(result.warnings.iter().any(|w| w.contains("数値の拡張子")));
     }
 
     #[test]
@@ -570,23 +561,19 @@ mod tests {
         let dir = setup();
         fs::write(
             dir.path().join("FILE-BC.001"),
-            record("11", "26010100", "00", "01"),
+            record("03", "26010100", "00", "01"),
         )
         .unwrap();
-        for main in ["TS-MAIN2.HEX", "TS-MAIN3.HEX"] {
-            fs::write(dir.path().join(main), []).unwrap();
-        }
-        let result = load(dir.path(), &["TS-MAIN2.HEX", "FILE-BC.001"]);
-        assert_eq!(result.files["TS-MAIN2.HEX"][0].update_ver, "260101_00");
+        let result = load(dir.path(), &["FILE-BO.001", "FILE-BC.001"]);
+        assert_eq!(result.files["FILE-BO.001"][0].update_ver, "260101_00");
 
-        fs::remove_file(dir.path().join("TS-MAIN2.HEX")).unwrap();
         fs::write(
             dir.path().join("FILE-BC.003"),
-            record("11", "26010300", "02", "03"),
+            record("03", "26010300", "02", "03"),
         )
         .unwrap();
-        let result = load(dir.path(), &["TS-MAIN3.HEX", "FILE-BC.001"]);
-        assert!(result.files["TS-MAIN3.HEX"][0].update_ver.is_empty());
+        let result = load(dir.path(), &["FILE-BO.001", "FILE-BC.001"]);
+        assert!(result.files["FILE-BO.001"][0].update_ver.is_empty());
         assert!(result
             .warnings
             .iter()
@@ -594,15 +581,10 @@ mod tests {
 
         let result = for_files(
             dir.path(),
-            &["TS-MAIN3.HEX".into(), "FILE-BC.003".into()],
+            &["FILE-BO.001".into(), "FILE-BC.003".into()],
             Lite,
         );
         assert!(result.files.is_empty() && result.warnings.is_empty());
-
-        fs::remove_file(dir.path().join("TS-MAIN3.HEX")).unwrap();
-        fs::create_dir(dir.path().join("TS-MAIN3.HEX")).unwrap();
-        let result = load(dir.path(), &["TS-MAIN3.HEX", "FILE-BC.001", "FILE-BC.003"]);
-        assert!(result.files["TS-MAIN3.HEX"][0].update_ver.is_empty());
     }
 
     #[test]
