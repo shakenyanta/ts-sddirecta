@@ -10,10 +10,6 @@ const list = ref<HTMLDivElement | null>(null);
 const selected = computed(() => props.rules.find(rule => rule.label === historyDisplayPath(props.selectedFolder, props.rules).label));
 const position = ref({ left: '0px', top: '0px', width: '0px', maxHeight: '240px' });
 
-function optionLabel(rule: HistoryPathRule) {
-	return `${rule.label}（${rule.filter === 'ts' ? 'TS用' : 'なし'}）`;
-}
-
 async function open(last = false) {
 	if (props.disabled || !props.rules.length) return;
 	const bounds = trigger.value!.getBoundingClientRect();
@@ -56,11 +52,11 @@ function navigate(event: KeyboardEvent) {
 		<button ref="trigger" type="button" class="combo-trigger" aria-haspopup="listbox" :aria-expanded="expanded && !disabled"
 			aria-label="登録フォルダーを選択" :disabled="disabled || !rules.length" :style="historyPathColorStyle(selected?.color)"
 			@click="expanded ? close() : open()" @keydown.down.prevent="open()" @keydown.up.prevent="open(true)">
-			<span>{{ selected ? optionLabel(selected) : 'フォルダーを選択' }}</span><span aria-hidden="true">▾</span>
+			<span>{{ selected ? selected.label : 'フォルダーを選択' }}</span><span aria-hidden="true">▾</span>
 		</button>
 		<div v-if="expanded && !disabled" ref="list" popover="auto" class="combo-options" :style="position" role="listbox" aria-label="登録フォルダー" @keydown="navigate" @toggle="event => { if ((event as ToggleEvent).newState === 'closed') expanded = false; }">
 			<button v-for="rule in rules" :key="rule.folder" type="button" role="option" :aria-selected="rule === selected"
-				:style="historyPathColorStyle(rule.color)" :title="rule.folder" @click="choose(rule.folder)">{{ optionLabel(rule) }}</button>
+				:style="historyPathColorStyle(rule.color)" :title="rule.folder" @click="choose(rule.folder)">{{ rule.label }}</button>
 		</div>
 	</div>
 </template>

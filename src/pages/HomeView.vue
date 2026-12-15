@@ -1951,15 +1951,12 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 			<p>登録フォルダーとその配下を「[表示名] 相対パス」で表示します。複数に一致すると、最も深いフォルダーを優先します。</p>
 			<div class="history-rule-list">
 				<table class="history-rule-table" aria-label="パスの省略設定一覧">
-					<colgroup><col class="history-rule-number-column"><col class="history-rule-label-column"><col class="history-rule-filter-column"><col><col class="history-rule-color-column"><col class="history-rule-delete-column"></colgroup>
-					<thead><tr><th scope="col">No</th><th scope="col">表示名</th><th scope="col">フィルタ</th><th scope="col">省略するフォルダー</th><th scope="col">色</th><th scope="col">削除</th></tr></thead>
+					<colgroup><col class="history-rule-number-column"><col class="history-rule-label-column"><col><col class="history-rule-color-column"><col class="history-rule-delete-column"></colgroup>
+					<thead><tr><th scope="col">No</th><th scope="col">表示名</th><th scope="col">省略するフォルダー</th><th scope="col">色</th><th scope="col">削除</th></tr></thead>
 					<tbody>
 				<tr v-for="(rule, index) in historyPathEditorRows" :key="index" class="history-rule-editor">
 					<td class="history-rule-number">{{ index + 1 }}</td>
 					<td><input v-model="rule.label" type="text" :style="historyPathColorStyle(rule.color)" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の表示名`" placeholder="共有"></td>
-					<td><select :value="rule.filter ?? 'none'" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目のフィルタ`" @change="rule.filter = ($event.target as HTMLSelectElement).value as HistoryPathRule['filter']">
-						<option value="ts">TS用</option><option value="none">なし</option>
-					</select></td>
 					<td><input v-model="rule.folder" type="text" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の省略するフォルダー`" placeholder="C:\作業"></td>
 					<td><select :value="rule.color ?? 'blue'" :style="historyPathColorStyle(rule.color)" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の色`" @change="rule.color = ($event.target as HTMLSelectElement).value as HistoryPathRule['color']">
 						<option value="none" style="color: CanvasText; background-color: Canvas">なし</option>
@@ -2189,14 +2186,13 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 .output-status { flex-shrink: 0; margin: 4px 6px; color: #52647c; font-size: 12px; }
 .history-panel { display: flex; flex-direction: column; }
 .history-settings-error { margin: 4px 6px; color: #a74444; font-size: 11px; overflow-wrap: anywhere; }
-.history-clear-dialog.history-path-dialog { width: calc(100vw - 32px); height: calc(100vh - 32px); max-width: none; box-sizing: border-box; max-height: calc(100vh - 32px); overflow: auto; }
+.history-clear-dialog.history-path-dialog { position: fixed; inset: 0; margin: auto; width: calc(100vw - 32px); height: calc(100dvh - 32px); max-width: none; box-sizing: border-box; max-height: calc(100dvh - 32px); overflow: auto; }
 .history-path-dialog > form { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .history-path-dialog > form > :not(.history-rule-list) { flex-shrink: 0; }
 .history-rule-list { flex: 1; min-height: 0; overflow: auto; }
 .history-rule-table { width: 100%; min-width: 560px; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
 .history-rule-number-column { width: 32px; }
 .history-rule-label-column { width: 21%; }
-.history-rule-filter-column { width: 80px; }
 .history-rule-color-column { width: 96px; }
 .history-rule-delete-column { width: 54px; }
 .history-rule-table th, .history-rule-table td { padding: 5px; border-right: 1px solid #d7e5f5; border-bottom: 1px solid #d7e5f5; text-align: left; vertical-align: middle; }
