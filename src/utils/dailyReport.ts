@@ -66,6 +66,7 @@ export const paymentTypeDictionary: Readonly<Partial<Record<string, string>>> = 
     '0A': '迎車キャンセル',
     '0B': '休憩（手動）',
     '11': '回送（メータ操作）',
+    '12': 'メーター貸切',
     '19': '置換（メータ操作）',
     '20': '出庫',
     '21': '入庫',

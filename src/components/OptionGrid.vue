@@ -14,6 +14,22 @@ const props = defineProps<{ files: GridFile[]; otherFiles?: GridFile[]; otherFil
     directory: string; disabled?: boolean; variant?: 'files' | 'output' }>();
 const emit = defineEmits<{ openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; analyzeDailyReport: [filename: string] }>();
 
+function isDailyReport(file: GridFile): boolean {
+    return props.variant === 'output' && file.description === '自動日報2データ';
+}
+
+function detailsTitle(file: GridFile): string {
+    if (isDailyReport(file)) return '日報解析を表示';
+    return file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示';
+}
+
+function openDetails(file: GridFile) {
+    if (props.disabled) return;
+    if (isDailyReport(file)) emit('analyzeDailyReport', file.filename);
+    else if (file.filename === 'FILE-BQ.001') emit('openReceipt');
+    else emit('openBmParameter', file.filename);
+}
+
 function formatFileSize(bytes: number): string {
     const units = ['バイト', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
     let value = bytes;
@@ -186,12 +202,12 @@ const backgroundColumns = computed(() => columns.value
                         </template>
                         <template v-else-if="column.label === '説明'">{{ file.description }}</template>
                         <template v-else-if="column.label === '個別情報'">
-                            <span v-if="file.filename === 'FILE-BQ.001' || file.filename === 'FILE-BM.001' || file.filename === 'FILE-BM.002'" class="individual-info-with-details">
+                            <span v-if="file.filename === 'FILE-BQ.001' || file.filename === 'FILE-BM.001' || file.filename === 'FILE-BM.002' || isDailyReport(file)" class="individual-info-with-details">
                                 <span v-if="file.filename !== 'FILE-BQ.001'" class="individual-info-text">{{ file.individualInfo }}</span>
                                 <button type="button" class="details-button" :disabled="disabled"
-                                    :title="file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示'"
-                                    :aria-label="file.filename === 'FILE-BQ.001' ? 'レシートを表示' : '詳細を表示'"
-                                    @click.stop="file.filename === 'FILE-BQ.001' ? emit('openReceipt') : emit('openBmParameter', file.filename)">
+                                    :title="detailsTitle(file)"
+                                    :aria-label="detailsTitle(file)"
+                                    @click.stop="openDetails(file)">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <path d="M3 5h15M3 10h8M3 15h5" />
@@ -201,11 +217,6 @@ const backgroundColumns = computed(() => columns.value
                                 </button>
                             </span>
                             <template v-else>{{ file.individualInfo }}</template>
-                        </template>
-                        <template v-else-if="column.label === '詳細'">
-                            <button v-if="file.description === '自動日報2データ'" type="button"
-                                class="daily-report-button" :disabled="disabled"
-                                @click.stop="!disabled && emit('analyzeDailyReport', file.filename)">日報解析</button>
                         </template>
                         <template v-else-if="column.label === '更新No'">{{ file.updateNo }}</template>
                         <template v-else-if="column.label === '更新Ver'">{{ file.updateVer }}</template>
@@ -293,20 +304,6 @@ const backgroundColumns = computed(() => columns.value
 .details-button:hover:not(:disabled) { background: #dbeafe; }
 .details-button:focus-visible { outline: 1px solid #60a5fa; outline-offset: -1px; }
 .details-button:disabled { opacity: .45; cursor: default; }
-.daily-report-button {
-    height: 16px;
-    padding: 0 6px;
-    border: 1px solid #b8cce5;
-    border-radius: 3px;
-    background: #edf4fd;
-    color: #255b9f;
-    font: inherit;
-    line-height: 14px;
-    vertical-align: middle;
-    cursor: pointer;
-}
-.daily-report-button:hover:not(:disabled) { background: #dbeafe; }
-.daily-report-button:disabled { opacity: .45; cursor: default; }
 tbody td.selected-cell {
     background: #dbeafe;
     box-shadow: inset 0 0 0 1px #60a5fa;
