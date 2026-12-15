@@ -172,8 +172,55 @@ pub fn for_files(
     let mut records = HashMap::new();
     let mut parsed = false;
     let mut has_unused_records = false;
-    if bc.len() == 1 {
-        let name = &bc[0];
+    let selected_bc = if bc.len() == 1 {
+        bc.first()
+    } else if bc.len() > 1 {
+        // Check the actual folder, including HEX files outside the grid.
+        // Both MAIN variants present is ambiguous, even if only one BC matches.
+        let main_files: Vec<_> = ["TS-MAIN2.HEX", "TS-MAIN3.HEX"]
+            .into_iter()
+            .filter(|main| {
+                entries.iter().any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(main)
+                        && entry.file_type().is_ok_and(|kind| kind.is_file())
+                })
+            })
+            .collect();
+        match main_files.as_slice() {
+            [main] => {
+                let expected = if *main == "TS-MAIN2.HEX" {
+                    "FILE-BC.002"
+                } else {
+                    "FILE-BC.003"
+                };
+                let selected = bc.iter().find(|name| name.eq_ignore_ascii_case(expected));
+                if let Some(name) = selected {
+                    crate::diagnostics::record(
+                        "INFO",
+                        &format!(
+                            "file update info: directory={} main={main} selected_bc={name} (自動選択)",
+                            directory.display()
+                        ),
+                    );
+                } else {
+                    result.warnings.push(format!(
+                        "{main}に対応する{expected}がないためFILE-BCを自動選択できません"
+                    ));
+                }
+                selected
+            }
+            _ => {
+                result.warnings.push("TS-MAIN2.HEXとTS-MAIN3.HEXのどちらか一方だけがある場合に限りFILE-BCを自動選択します".into());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(name) = selected_bc {
         if !files.contains(name) {
             result
                 .warnings
@@ -462,6 +509,100 @@ mod tests {
                     && w.contains(&format!("{base}.002"))));
         }
         assert!(result.files["FILE-BO.001"][0].update_ver.is_empty());
+    }
+
+    #[test]
+    fn multiple_bc_selects_matching_main_variant_case_insensitively() {
+        for (main, expected_ver, expected_condition, expected_car) in [
+            ("ts-main2.hex", "260102_00", "01", "02"),
+            ("TS-MAIN3.HEX", "260103_00", "02", "03"),
+        ] {
+            let dir = setup();
+            fs::write(
+                dir.path().join("file-bc.002"),
+                record("11", "26010200", "01", "02"),
+            )
+            .unwrap();
+            fs::write(
+                dir.path().join("FILE-BC.003"),
+                record("11", "26010300", "02", "03"),
+            )
+            .unwrap();
+            fs::write(dir.path().join(main), []).unwrap();
+            let result = load(dir.path(), &[main, "file-bc.002", "FILE-BC.003"]);
+            let info = &result.files[main][0];
+            assert_eq!(
+                (&*info.update_ver, &*info.condition, &*info.car_type),
+                (expected_ver, expected_condition, expected_car)
+            );
+        }
+    }
+
+    #[test]
+    fn multiple_bc_does_not_guess_when_main_is_ambiguous_or_matching_bc_is_missing() {
+        for mains in [
+            vec![],
+            vec!["TS-MAIN.HEX"],
+            vec!["TS-MAIN3.HEX.bak"],
+            vec!["TS-MAIN2.HEX"],
+            vec!["TS-MAIN2.HEX", "TS-MAIN3.HEX"],
+        ] {
+            let dir = setup();
+            for name in ["FILE-BC.001", "FILE-BC.003"] {
+                fs::write(dir.path().join(name), record("11", "26010300", "02", "03")).unwrap();
+            }
+            for main in mains {
+                fs::write(dir.path().join(main), []).unwrap();
+            }
+            // MAIN files outside the grid must also be considered for ambiguity.
+            let result = load(dir.path(), &["TS-MAIN3.HEX", "FILE-BC.001", "FILE-BC.003"]);
+            let info = &result.files["TS-MAIN3.HEX"][0];
+            assert_eq!(info.update_no, "11");
+            assert!(
+                info.update_ver.is_empty() && info.condition.is_empty() && info.car_type.is_empty()
+            );
+            assert!(result.warnings.iter().any(|w| w.contains("自動選択")));
+        }
+    }
+
+    #[test]
+    fn bc_selection_preserves_single_file_hidden_file_and_lite_behavior() {
+        let dir = setup();
+        fs::write(
+            dir.path().join("FILE-BC.001"),
+            record("11", "26010100", "00", "01"),
+        )
+        .unwrap();
+        for main in ["TS-MAIN2.HEX", "TS-MAIN3.HEX"] {
+            fs::write(dir.path().join(main), []).unwrap();
+        }
+        let result = load(dir.path(), &["TS-MAIN2.HEX", "FILE-BC.001"]);
+        assert_eq!(result.files["TS-MAIN2.HEX"][0].update_ver, "260101_00");
+
+        fs::remove_file(dir.path().join("TS-MAIN2.HEX")).unwrap();
+        fs::write(
+            dir.path().join("FILE-BC.003"),
+            record("11", "26010300", "02", "03"),
+        )
+        .unwrap();
+        let result = load(dir.path(), &["TS-MAIN3.HEX", "FILE-BC.001"]);
+        assert!(result.files["TS-MAIN3.HEX"][0].update_ver.is_empty());
+        assert!(result
+            .warnings
+            .iter()
+            .any(|w| w.contains("FILE-BC.003がgridに表示されていない")));
+
+        let result = for_files(
+            dir.path(),
+            &["TS-MAIN3.HEX".into(), "FILE-BC.003".into()],
+            Lite,
+        );
+        assert!(result.files.is_empty() && result.warnings.is_empty());
+
+        fs::remove_file(dir.path().join("TS-MAIN3.HEX")).unwrap();
+        fs::create_dir(dir.path().join("TS-MAIN3.HEX")).unwrap();
+        let result = load(dir.path(), &["TS-MAIN3.HEX", "FILE-BC.001", "FILE-BC.003"]);
+        assert!(result.files["TS-MAIN3.HEX"][0].update_ver.is_empty());
     }
 
     #[test]
