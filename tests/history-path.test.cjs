@@ -23,14 +23,20 @@ test('fixed folders use the requested labels and colors and replace legacy dupli
   }
 });
 
-test('eight color presets persist and old rules remain compatible', () => {
+test('sixteen color presets persist and old rules remain compatible', () => {
   const { historyPathColors: colors, historyPathColorStyle: style, historyPathsColorStyle: pathsStyle } = bindings;
-  assert.equal(colors.length, 8);
-  assert.equal(new Set(colors.map(color => color.id)).size, 8);
+  assert.equal(colors.length, 16);
+  assert.equal(new Set(colors.map(color => color.id)).size, 16);
+  assert.deepEqual(colors.slice(0, 8).map(color => color.id), ['blue', 'green', 'orange', 'purple', 'red', 'teal', 'yellow', 'gray']);
+  for (const [index, inverse] of colors.slice(8).entries()) {
+    assert.equal(inverse.color, '#ffffff');
+    assert.equal(inverse.backgroundColor, colors[index].color);
+  }
   for (const color of colors) {
     const rules = validate([{ label: '作業', folder: 'C:\\work', color: color.id }]);
     assert.deepEqual(parse(JSON.stringify({ version: 1, rules })), rules);
-    assert.deepEqual(pathsStyle(['C:\\work\\file'], rules), { color: color.color, backgroundColor: color.backgroundColor });
+    assert.deepEqual(pathsStyle(['C:\\work\\file'], rules), { color: color.color, backgroundColor: color.backgroundColor,
+      ...(color.color === '#ffffff' ? { '--history-action-color': '#ffffff', '--history-action-hover': '#ffffff33' } : {}) });
   }
   assert.deepEqual(pathsStyle([base], defaults), style('blue'));
   for (const color of ['invalid', '', null, 1, '#fff']) {
@@ -64,6 +70,19 @@ test('folder filters persist, reject unknown values and preserve older settings'
   }
   for (const filter of ['', 'invalid', null, 1, {}]) {
     assert.throws(() => validate([{ ...legacy, filter }]), /フィルタ/);
+  }
+  for (const placement of ['menu', 'tab']) {
+    const rule = { ...legacy, filter: 'ts', placement };
+    assert.deepEqual(parse(JSON.stringify({ version: 1, rules: [rule] })), [rule]);
+  }
+  for (const placement of ['', 'invalid', null, 1, {}]) {
+    assert.throws(() => validate([{ ...legacy, placement }]), /配置場所/);
+  }
+  const folder = bindings.fixedHistoryPathRules[0].folder;
+  const settings = { version: 1, rules: [legacy], fixedPlacements: { [folder]: 'tab' } };
+  assert.deepEqual(bindings.parseHistoryPathSettings(JSON.stringify(settings)), { rules: [legacy], fixedPlacements: { [folder]: 'tab' } });
+  for (const fixedPlacements of [null, [], 'tab', { [folder]: 'invalid' }, { unknown: 'menu' }]) {
+    assert.throws(() => bindings.parseHistoryPathSettings(JSON.stringify({ ...settings, fixedPlacements })), /配置場所/);
   }
 });
 

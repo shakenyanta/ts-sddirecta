@@ -7,14 +7,24 @@ export const historyPathColors = [
 	{ id: 'teal', label: '青緑', color: '#155962', backgroundColor: '#e0f4f4' },
 	{ id: 'yellow', label: '黄', color: '#635014', backgroundColor: '#fff7d6' },
 	{ id: 'gray', label: '灰', color: '#374151', backgroundColor: '#edf0f4' },
+	{ id: 'blue-inverse', label: '青・白文字', color: '#ffffff', backgroundColor: '#173f78' },
+	{ id: 'green-inverse', label: '緑・白文字', color: '#ffffff', backgroundColor: '#205638' },
+	{ id: 'orange-inverse', label: '橙・白文字', color: '#ffffff', backgroundColor: '#783b13' },
+	{ id: 'purple-inverse', label: '紫・白文字', color: '#ffffff', backgroundColor: '#583580' },
+	{ id: 'red-inverse', label: '赤・白文字', color: '#ffffff', backgroundColor: '#842c38' },
+	{ id: 'teal-inverse', label: '青緑・白文字', color: '#ffffff', backgroundColor: '#155962' },
+	{ id: 'yellow-inverse', label: '黄・白文字', color: '#ffffff', backgroundColor: '#635014' },
+	{ id: 'gray-inverse', label: '灰・白文字', color: '#ffffff', backgroundColor: '#374151' },
 ] as const;
 type HistoryPathColor = typeof historyPathColors[number]['id'] | 'none';
-export interface HistoryPathRule { label: string; folder: string; color?: HistoryPathColor; filter?: 'ts' | 'none' }
+export type HistoryPathPlacement = 'menu' | 'tab';
+export interface HistoryPathRule { label: string; folder: string; color?: HistoryPathColor; filter?: 'ts' | 'none'; placement?: HistoryPathPlacement }
 
 export function historyPathColorStyle(color: HistoryPathColor = 'blue') {
 	if (color === 'none') return {};
 	const preset = historyPathColors.find(preset => preset.id === color) ?? historyPathColors[0];
-	return { color: preset.color, backgroundColor: preset.backgroundColor };
+	return { color: preset.color, backgroundColor: preset.backgroundColor,
+		...(preset.color === '#ffffff' ? { '--history-action-color': '#ffffff', '--history-action-hover': '#ffffff33' } : {}) };
 }
 
 export const historyPathRulesStorageKey = 'sddirecta-history-path-rules-v1';
@@ -58,16 +68,30 @@ export function validateHistoryPathRules(value: unknown, rowOffset = 0): History
 		if (labels.has(label.toLowerCase()) || folders.has(folder.toLowerCase())) throw Error(`${index + 1}行目の表示名またはフォルダーが重複しています。`);
 		if (rule.color !== undefined && rule.color !== 'none' && !historyPathColors.some(preset => preset.id === rule.color)) throw Error(`${index + 1}行目の配色が不正です。`);
 		if (rule.filter !== undefined && rule.filter !== 'ts' && rule.filter !== 'none') throw Error(`${index + 1}行目のフィルタが不正です。`);
+		if (rule.placement !== undefined && rule.placement !== 'menu' && rule.placement !== 'tab') throw Error(`${index + 1}行目の配置場所が不正です。`);
 		labels.add(label.toLowerCase());
 		folders.add(folder.toLowerCase());
-		return { label, folder: /^[a-z]:$/i.test(folder) ? folder + '\\' : folder, ...(rule.color === undefined ? {} : { color: rule.color }), ...(rule.filter === undefined ? {} : { filter: rule.filter }) };
+		return { label, folder: /^[a-z]:$/i.test(folder) ? folder + '\\' : folder, ...(rule.color === undefined ? {} : { color: rule.color }), ...(rule.filter === undefined ? {} : { filter: rule.filter }), ...(rule.placement === undefined ? {} : { placement: rule.placement }) };
 	});
 }
 
 export function parseHistoryPathRules(raw: string): HistoryPathRule[] {
+	return parseHistoryPathSettings(raw).rules;
+}
+
+export function parseHistoryPathSettings(raw: string): { rules: HistoryPathRule[]; fixedPlacements: Record<string, HistoryPathPlacement> } {
 	const state = JSON.parse(raw);
 	if (!state || state.version !== 1) throw Error('省略設定のバージョンが不正です。');
-	return validateHistoryPathRules(state.rules);
+	const rules = validateHistoryPathRules(state.rules);
+	const fixedPlacements: Record<string, HistoryPathPlacement> = {};
+	if (state.fixedPlacements !== undefined) {
+		if (!state.fixedPlacements || typeof state.fixedPlacements !== 'object' || Array.isArray(state.fixedPlacements)) throw Error('固定設定の配置場所が不正です。');
+		for (const [folder, placement] of Object.entries(state.fixedPlacements)) {
+			if (!fixedHistoryPathRules.some(rule => rule.folder === folder) || (placement !== 'menu' && placement !== 'tab')) throw Error('固定設定の配置場所が不正です。');
+			fixedPlacements[folder] = placement;
+		}
+	}
+	return { rules, fixedPlacements };
 }
 
 /** Match whole directories and prefer the deepest rule, independent of list order. */

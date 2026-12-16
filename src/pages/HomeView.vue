@@ -12,7 +12,7 @@ import { features, initializeEdition, initializeReportManagement } from '../edit
 import { folderPathAt, splitFolderPath } from '../utils/executablePath';
 import { folderTreeStorageKey, parseFolderTreeState, type FolderTreeState } from '../utils/folderTreeState';
 import { dropHistoryStorageKey, parseDropHistoryState, type DropHistoryEntry, type DropHistoryState } from '../utils/dropHistoryState';
-import { defaultHistoryPathRules, fixedHistoryPathRules, editableHistoryPathRules, historyPathRulesStorageKey, parseHistoryPathRules, validateHistoryPathRules, historyDisplayPath, historyPathColors, historyPathColorStyle, historyPathsColorStyle, type HistoryPathRule } from '../utils/historyPath';
+import { defaultHistoryPathRules, fixedHistoryPathRules, editableHistoryPathRules, historyPathRulesStorageKey, parseHistoryPathSettings, validateHistoryPathRules, historyDisplayPath, historyPathColors, historyPathColorStyle, historyPathsColorStyle, type HistoryPathRule, type HistoryPathPlacement } from '../utils/historyPath';
 import { createLogScroller } from '../utils/logScroll';
 import { reportWebviewReady } from '../utils/webviewRecovery';
 import { resolveSourceAccess } from '../utils/sourceAccess';
@@ -63,9 +63,13 @@ function restoreOptionTab() {
 
 const dropHistory = ref<DropHistoryEntry[]>([]);
 const customHistoryPathRules = ref<HistoryPathRule[]>(defaultHistoryPathRules.map(rule => ({ ...rule })));
-const historyPathRules = computed(() => [...fixedHistoryPathRules, ...customHistoryPathRules.value]);
+const fixedHistoryPathPlacements = ref<Record<string, HistoryPathPlacement>>({});
+const configuredFixedHistoryPathRules = computed(() => fixedHistoryPathRules.map(rule => ({ ...rule,
+	...(fixedHistoryPathPlacements.value[rule.folder] ? { placement: fixedHistoryPathPlacements.value[rule.folder] } : {}) })));
+const historyPathRules = computed(() => [...configuredFixedHistoryPathRules.value, ...customHistoryPathRules.value]);
 const historyPathDraft = ref<HistoryPathRule[]>([]);
-const historyPathEditorRows = computed(() => [...fixedHistoryPathRules.map(rule => ({ ...rule })), ...historyPathDraft.value]);
+const fixedHistoryPathDraft = ref<HistoryPathRule[]>([]);
+const historyPathEditorRows = computed(() => [...fixedHistoryPathDraft.value, ...historyPathDraft.value]);
 const historyPathDialog = ref<HTMLDialogElement | null>(null);
 const historyPathError = ref('');
 const historySettingsMenu = ref<HTMLDetailsElement | null>(null);
@@ -161,6 +165,7 @@ async function selectRegisteredFolder(folder: string) {
 function editHistoryPathRules() {
 	if (disposed || closing.value || !historyPathDialog.value || historyPathDialog.value.open) return;
 	historyPathDraft.value = customHistoryPathRules.value.map(rule => ({ ...rule }));
+	fixedHistoryPathDraft.value = configuredFixedHistoryPathRules.value.map(rule => ({ ...rule }));
 	historyPathError.value = '';
 	historyPathDialog.value.showModal();
 }
@@ -175,8 +180,14 @@ function saveHistoryPathRules() {
 	try {
 		const draft = validateHistoryPathRules(historyPathDraft.value.filter(rule => rule.label.trim() || rule.folder.trim()), fixedHistoryPathRules.length);
 		const rules = validateHistoryPathRules([...fixedHistoryPathRules, ...editableHistoryPathRules(draft)]).slice(fixedHistoryPathRules.length);
-		localStorage.setItem(historyPathRulesStorageKey, JSON.stringify({ version: 1, rules }));
+		const placements: Record<string, HistoryPathPlacement> = {};
+		for (const [index, rule] of validateHistoryPathRules(fixedHistoryPathDraft.value).entries()) {
+			if (rule.placement === 'tab') placements[fixedHistoryPathRules[index].folder] = rule.placement;
+		}
+		localStorage.setItem(historyPathRulesStorageKey, JSON.stringify({ version: 1, rules,
+			...(Object.keys(placements).length ? { fixedPlacements: placements } : {}) }));
 		customHistoryPathRules.value = rules;
+		fixedHistoryPathPlacements.value = placements;
 		cancelHistoryPathRules();
 	} catch (error) {
 		historyPathError.value = `省略設定を保存できませんでした: ${String(error)}`;
@@ -186,7 +197,11 @@ function saveHistoryPathRules() {
 function restoreHistoryPathRules() {
 	try {
 		const raw = localStorage.getItem(historyPathRulesStorageKey);
-		if (raw !== null) customHistoryPathRules.value = editableHistoryPathRules(parseHistoryPathRules(raw));
+		if (raw !== null) {
+			const settings = parseHistoryPathSettings(raw);
+			customHistoryPathRules.value = editableHistoryPathRules(settings.rules);
+			fixedHistoryPathPlacements.value = settings.fixedPlacements;
+		}
 	} catch (error) {
 		historyPathError.value = `省略設定を復元できないため初期設定を使用します: ${String(error)}`;
 		void appendMessage({ text: historyPathError.value, warning: true });
@@ -1956,12 +1971,15 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 			<p>登録フォルダーとその配下を「[表示名] 相対パス」で表示します。複数に一致すると、最も深いフォルダーを優先します。</p>
 			<div class="history-rule-list">
 				<table class="history-rule-table" aria-label="パスの省略設定一覧">
-					<colgroup><col class="history-rule-number-column"><col class="history-rule-label-column"><col><col class="history-rule-color-column"><col class="history-rule-delete-column"></colgroup>
-					<thead><tr><th scope="col">No</th><th scope="col">表示名</th><th scope="col">省略するフォルダー</th><th scope="col">色</th><th scope="col">削除</th></tr></thead>
+					<colgroup><col class="history-rule-number-column"><col class="history-rule-label-column"><col class="history-rule-placement-column"><col><col class="history-rule-color-column"><col class="history-rule-delete-column"></colgroup>
+					<thead><tr><th scope="col">No</th><th scope="col">表示名</th><th scope="col">配置場所</th><th scope="col">省略するフォルダー</th><th scope="col">色</th><th scope="col">削除</th></tr></thead>
 					<tbody>
 				<tr v-for="(rule, index) in historyPathEditorRows" :key="index" class="history-rule-editor">
 					<td class="history-rule-number">{{ index + 1 }}</td>
 					<td><input v-model="rule.label" type="text" :style="historyPathColorStyle(rule.color)" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の表示名`" placeholder="共有"></td>
+					<td><select :value="rule.placement ?? 'menu'" :disabled="closing" :aria-label="`${index + 1}行目の配置場所`" @change="rule.placement = ($event.target as HTMLSelectElement).value as HistoryPathRule['placement']">
+						<option value="menu">メニュー</option><option value="tab">タブ</option>
+					</select></td>
 					<td><input v-model="rule.folder" type="text" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の省略するフォルダー`" placeholder="C:\作業"></td>
 					<td><select :value="rule.color ?? 'blue'" :style="historyPathColorStyle(rule.color)" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の色`" @change="rule.color = ($event.target as HTMLSelectElement).value as HistoryPathRule['color']">
 						<option value="none" style="color: CanvasText; background-color: Canvas">なし</option>
@@ -1972,7 +1990,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 					</tbody>
 				</table>
 			</div>
-			<p>色は「なし」と8パターンから選べます。表示名と履歴の行に反映し、複数の保存先がある行はパスごとに色分けします。</p>
+			<p>色は「なし」と{{ historyPathColors.length }}パターンから選べます。表示名と履歴の行に反映し、複数の保存先がある行はパスごとに色分けします。</p>
 			<p v-if="historyPathError" class="history-settings-error" role="alert">{{ historyPathError }}</p>
 			<div class="history-clear-actions">
 				<button type="button" class="history-rule-add" :disabled="closing" @click="historyPathDraft.push({ label: '', folder: '', color: 'none' })">追加</button>
@@ -2198,15 +2216,17 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 .history-rule-table { width: 100%; min-width: 560px; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
 .history-rule-number-column { width: 32px; }
 .history-rule-label-column { width: 21%; }
-.history-rule-color-column { width: 96px; }
+.history-rule-placement-column { width: 90px; }
+.history-rule-color-column { width: 128px; }
 .history-rule-delete-column { width: 54px; }
-.history-rule-table th, .history-rule-table td { padding: 5px; border-right: 1px solid #d7e5f5; border-bottom: 1px solid #d7e5f5; text-align: left; vertical-align: middle; }
+.history-rule-table th, .history-rule-table td { padding: 2px 5px; border-right: 1px solid #d7e5f5; border-bottom: 1px solid #d7e5f5; text-align: left; vertical-align: middle; }
 .history-rule-table td.history-rule-number { text-align: center; }
 .history-rule-table th:first-child, .history-rule-table td:first-child { border-left: 1px solid #d7e5f5; }
 .history-rule-table th { position: sticky; top: 0; z-index: 1; background: #edf4fd; border-top: 1px solid #d7e5f5; font-weight: normal; }
 .history-rule-table tbody tr:nth-child(even) { background: #f5f9fe; }
-.history-rule-editor input, .history-rule-editor select { display: block; width: 100%; box-sizing: border-box; padding: 4px; border: 1px solid #b8c9df; border-radius: 3px; font: inherit; }
+.history-rule-editor input, .history-rule-editor select { display: block; width: 100%; box-sizing: border-box; padding: 2px 4px; border: 1px solid #b8c9df; border-radius: 3px; font: inherit; }
 .history-rule-editor button, .history-rule-add { padding: 4px 8px; border: 1px solid #d7e5f5; border-radius: 3px; background: #fff; font: inherit; cursor: pointer; }
+.history-rule-editor input, .history-rule-editor select, .history-rule-editor button { height: 24px; box-sizing: border-box; padding-top: 2px; padding-bottom: 2px; line-height: 18px; }
 .history-path-label { flex-shrink: 0; max-width: 30%; overflow: hidden; text-overflow: ellipsis; color: inherit; }
 .history-clear-dialog { max-width: min(440px, calc(100vw - 32px)); padding: 16px; border: 1px solid #d7e5f5; border-radius: 7px; color: #26364d; font: 12px/1.6 'Yu Gothic UI', Meiryo, sans-serif; }
 .history-clear-dialog::backdrop { background: #0005; }
@@ -2247,15 +2267,15 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 .history-favorite-column { width: 24px; }
 .history-delete-column { width: 36px; }
 .history-table .history-delete-cell { padding: 0; text-align: center; }
-.history-delete { width: 22px; height: 18px; padding: 2px 4px; border: 0; border-radius: 2px; background: transparent; color: #a74444; cursor: pointer; }
-.history-delete:hover:not(:disabled) { background: #fde5e5; }
+.history-delete { width: 22px; height: 18px; padding: 2px 4px; border: 0; border-radius: 2px; background: transparent; color: var(--history-action-color, #a74444); cursor: pointer; }
+.history-delete:hover:not(:disabled) { background: var(--history-action-hover, #fde5e5); }
 .history-delete:focus-visible { outline: 2px solid #2875d9; outline-offset: -2px; }
 .history-delete:disabled { opacity: .4; cursor: default; }
 .history-delete svg { display: block; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.2; }
 .history-table .history-favorite-cell { padding: 0; text-align: center; }
-.history-favorite { width: 24px; height: 18px; padding: 0; border: 0; border-radius: 2px; background: transparent; color: #52647c; font: 15px/18px sans-serif; cursor: pointer; }
-.history-favorite.is-favorite { color: #986600; }
-.history-favorite:hover { background: #cce0fa; }
+.history-favorite { width: 24px; height: 18px; padding: 0; border: 0; border-radius: 2px; background: transparent; color: var(--history-action-color, #52647c); font: 15px/18px sans-serif; cursor: pointer; }
+.history-favorite.is-favorite { color: var(--history-action-color, #986600); }
+.history-favorite:hover { background: var(--history-action-hover, #cce0fa); }
 .history-favorite:focus-visible { outline: 2px solid #2875d9; outline-offset: -2px; }
 .history-favorite:disabled { opacity: .5; cursor: default; }
 .history-table th, .history-table td {

@@ -83,7 +83,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
       historyClearDialog, requestHistoryClear, cancelHistoryClear, confirmHistoryClear,
       logFolder, logFolderDraft, logFolderDialog, logFolderError, editLogFolder, cancelLogFolder, saveLogFolder,
       historyStorageBlocked, historyResetDialog, historyResetError, requestHistoryReset, cancelHistoryReset, confirmHistoryReset,
-      historyPathRules, historyPathDraft, historyPathDialog, historyPathError, displayHistoryPath, editHistoryPathRules, cancelHistoryPathRules, saveHistoryPathRules, restoreHistoryPathRules, closing,
+      historyPathRules, historyPathDraft, fixedHistoryPathDraft, historyPathDialog, historyPathError, displayHistoryPath, editHistoryPathRules, cancelHistoryPathRules, saveHistoryPathRules, restoreHistoryPathRules, closing,
       selectOptionTab, refreshOutputFiles, outputFiles, outputDirectory, outputError, outputLoading,
       generalFiles, directoryFilesLoading, directoryFilesError, refreshDirectoryFiles,
       sdDirectDictionary, sdloadingDictionary, sdAddressRange, requiredSdCapacity, matchedFiles, writeFiles, optionFiles, canSdWrite, allFileCount, initializing, messages, pathError,
@@ -2517,13 +2517,18 @@ test('path rules edit as a draft, save separately and restore without changing h
   const history = structuredClone(ui.dropHistory.value);
   ui.editHistoryPathRules();
   ui.historyPathDraft.value[0].label = '取り消し';
+  ui.fixedHistoryPathDraft.value[0].placement = 'tab';
   ui.cancelHistoryPathRules();
   assert.equal(ui.historyPathRules.value[4].label, '共有');
+  assert.equal(ui.historyPathRules.value[0].placement, undefined);
   assert.equal(storage.values.size, 0);
   ui.editHistoryPathRules();
-  ui.historyPathDraft.value = [{ label: '作業', folder: 'C:\\work' }];
+  ui.historyPathDraft.value = [{ label: '作業', folder: 'C:\\work', placement: 'tab' }];
+  ui.fixedHistoryPathDraft.value[0].placement = 'tab';
   ui.saveHistoryPathRules();
   assert.equal(dialog.open, false);
+  assert.equal(ui.historyPathRules.value[0].placement, 'tab');
+  assert.equal(ui.historyPathRules.value[4].placement, 'tab');
   assert.deepEqual(ui.displayHistoryPath('C:\\work\\file'), { label: '作業', path: 'file' });
   assert.deepEqual(ui.dropHistory.value, history);
   assert.equal(storage.values.size, 1);
@@ -2532,8 +2537,10 @@ test('path rules edit as a draft, save separately and restore without changing h
   assert.deepEqual(next.historyPathRules.value, ui.historyPathRules.value);
   ui.editHistoryPathRules();
   ui.historyPathDraft.value = [];
+  ui.fixedHistoryPathDraft.value[0].placement = 'menu';
   ui.saveHistoryPathRules();
   next.restoreHistoryPathRules();
+  assert.equal(next.historyPathRules.value[0].placement ?? 'menu', 'menu');
   assert.deepEqual(next.displayHistoryPath('C:\\work\\file'), { label: '', path: 'C:\\work\\file' });
 });
 
