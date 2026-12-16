@@ -18,6 +18,7 @@ pub struct UpdateInfo {
 pub struct FileUpdates {
     pub files: HashMap<String, Vec<UpdateInfo>>,
     pub warnings: Vec<String>,
+    pub source_filename: Option<String>,
 }
 
 fn stem(name: &str) -> String {
@@ -211,6 +212,7 @@ pub fn for_files(
         } else {
             match fs::read(directory.join(name)) {
                 Ok(bytes) => {
+                    result.source_filename = Some(name.clone());
                     // Unused slots carry no update number. Do not infer corruption
                     // from missing update numbers when the file has unused slots.
                     has_unused_records = bytes.chunks_exact(32)

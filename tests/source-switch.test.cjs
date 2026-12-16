@@ -1190,7 +1190,7 @@ test('grid renders escaped descriptions, tooltips and more than 23 matching file
   const { descriptor } = parse(readFileSync('src/components/OptionGrid.vue', 'utf8'));
   const script = compileScript(descriptor, { id: 'grid-test', inlineTemplate: true });
   const exports = {};
-  new Function('require', 'exports', transpile(script.content))(name => name === '../utils/gridColumnResize' ? utility('src/utils/gridColumnResize.ts') : name === '../utils/fileTimestamp' ? utility('src/utils/fileTimestamp.ts') : name === '../utils/sdWrite' ? utility('src/utils/sdWrite.ts') : require(name), exports);
+  new Function('require', 'exports', transpile(script.content))(name => name === './CarTypeEditor.vue' ? { default: { render: () => null } } : name === '../utils/gridColumnResize' ? utility('src/utils/gridColumnResize.ts') : name === '../utils/fileTimestamp' ? utility('src/utils/fileTimestamp.ts') : name === '../utils/sdWrite' ? utility('src/utils/sdWrite.ts') : require(name), exports);
   const files = Array.from({ length: 24 }, (_, i) => ({
     filename: `FILE-${i}.001`, individualInfo: i === 23 ? '260122_00 ABCD' : '', modifiedAt: null, size: i === 23 ? 1234 : i === 0 ? 0 : i === 2 ? 512 : i === 3 ? 1024 : null, csvSize: i === 23 || i === 3 ? 512 : i === 0 ? 0 : 512, description: i === 23 ? '日本語 <説明>' : '',
     ...(i === 23 ? { startAddress: '00000000', endAddress: '000001FF', modifiedAt: new Date(2026, 10, 18, 10, 30, 0).getTime() } : {}),
@@ -1309,7 +1309,7 @@ test('grid renders update number, version, condition and car type in separate ce
   const { descriptor } = parse(readFileSync('src/components/OptionGrid.vue', 'utf8'));
   const script = compileScript(descriptor, { id: 'update-grid-test', inlineTemplate: true });
   const exports = {};
-  new Function('require', 'exports', transpile(script.content))(name => name === '../utils/gridColumnResize' ? utility('src/utils/gridColumnResize.ts') : name === '../utils/fileTimestamp' ? utility('src/utils/fileTimestamp.ts') : name === '../utils/sdWrite' ? utility('src/utils/sdWrite.ts') : require(name), exports);
+  new Function('require', 'exports', transpile(script.content))(name => name === './CarTypeEditor.vue' ? { default: { render: () => null } } : name === '../utils/gridColumnResize' ? utility('src/utils/gridColumnResize.ts') : name === '../utils/fileTimestamp' ? utility('src/utils/fileTimestamp.ts') : name === '../utils/sdWrite' ? utility('src/utils/sdWrite.ts') : require(name), exports);
   const html = (await renderToString(createSSRApp(exports.default, { files: [{ filename: 'FILE-BM.003', description: 'パラメータ2', individualInfo: '', updateNo: '02', updateVer: '230112_00', condition: '00', carType: '01' }] }))).replace(/<!--[\s\S]*?-->/g, '');
   const cells = [...html.matchAll(/<td\b[^>]*>(.*?)<\/td>/g)].map(match => match[1]);
   assert.deepEqual(cells.map(cell => cell.replace(/<[^>]*>/g, '')), ['1', 'FILE-BM.003', 'パラメータ2', '', '02', '230112_00', '00', '01']);
@@ -1664,7 +1664,7 @@ test('merged grid renders other files below TS rows with metadata only in filena
   const { descriptor } = parse(readFileSync('src/components/OptionGrid.vue', 'utf8'));
   const script = compileScript(descriptor, { id: 'merged-grid-test', inlineTemplate: true });
   const exports = {};
-  new Function('require', 'exports', transpile(script.content))(name => name === '../utils/gridColumnResize'
+  new Function('require', 'exports', transpile(script.content))(name => name === './CarTypeEditor.vue' ? { default: { render: () => null } } : name === '../utils/gridColumnResize'
     ? utility('src/utils/gridColumnResize.ts') : name === '../utils/fileTimestamp' ? utility('src/utils/fileTimestamp.ts') : require(name), exports);
   const html = (await renderToString(createSSRApp(exports.default, {
     directory: 'C:\\selected', files: [{ filename: 'FILE-AA.001', description: 'TS', individualInfo: '' }],

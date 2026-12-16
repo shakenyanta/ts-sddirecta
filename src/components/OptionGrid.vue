@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect
 import { invoke } from '@tauri-apps/api/core';
 import { formatFileTimestamp } from '../utils/fileTimestamp';
 import { useGridColumnResize } from '../utils/gridColumnResize';
+import CarTypeEditor from './CarTypeEditor.vue';
 
 interface GridFile {
     filename: string; description: string; individualInfo: string; modifiedAt?: number | null; size?: number | null; csvSize?: number;
@@ -12,7 +13,17 @@ interface GridFile {
 }
 const props = defineProps<{ files: GridFile[]; otherFiles?: GridFile[]; otherFilesLoading?: boolean; otherFilesError?: string;
     directory: string; disabled?: boolean; variant?: 'files' | 'output' }>();
-const emit = defineEmits<{ openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; analyzeDailyReport: [filename: string] }>();
+const emit = defineEmits<{ openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; analyzeDailyReport: [filename: string]; carTypeSaved: [directory: string, message: string] }>();
+const carTypeEditor = ref<InstanceType<typeof CarTypeEditor> | null>(null);
+function canEditCarType(file: GridFile) {
+    return props.variant !== 'output' && /^TS-MAIN[0-9]*\.HEX$/i.test(file.filename) && file.carType?.length === 2;
+}
+function editCarType(event: MouseEvent, column: string, file: GridFile) {
+    if (column !== '車種' || !canEditCarType(file) || props.disabled) return;
+    event.preventDefault();
+    hideImPreview();
+    void carTypeEditor.value?.open(file.filename, file.carType!, event);
+}
 
 function isDailyReport(file: GridFile): boolean {
     return props.variant === 'output' && file.description === '自動日報2データ';
@@ -188,6 +199,7 @@ const backgroundColumns = computed(() => columns.value
                         :class="{ 'filename-cell': column.label === 'ファイル名', 'selected-cell': column.label === 'ファイル名' && selectedRow === index }"
                         @mouseenter="hoverCell($event, column.label, file.filename)"
                         @mouseleave="hideImPreview"
+                        @contextmenu="editCarType($event, column.label, file)"
                         @click="column.label === 'ファイル名' && selectFile(index)"
                         @dblclick="column.label === 'ファイル名' && openFile(index)"
                         :title="column.label === '個別情報' ? (isImFile(file.filename) ? undefined : file.individualInfo || undefined) : column.label === '説明' ? descriptionTooltip(file) : column.label === 'ファイル名' ? filenameTooltip(file) : undefined">
@@ -221,7 +233,10 @@ const backgroundColumns = computed(() => columns.value
                         <template v-else-if="column.label === '更新No'">{{ file.updateNo }}</template>
                         <template v-else-if="column.label === '更新Ver'">{{ file.updateVer }}</template>
                         <template v-else-if="column.label === '条件'">{{ file.condition }}</template>
-                        <template v-else-if="column.label === '車種'">{{ file.carType }}</template>
+                        <template v-else-if="column.label === '車種'">
+                            <span v-if="canEditCarType(file)" class="editable-car-type" title="右クリックで車種設定を変更">{{ file.carType }}<span class="car-type-arrow" aria-hidden="true">▾</span></span>
+                            <template v-else>{{ file.carType }}</template>
+                        </template>
                     </td>
                 </tr>
             </tbody>
@@ -259,6 +274,8 @@ const backgroundColumns = computed(() => columns.value
             <canvas v-else ref="imCanvas" width="384" height="192" role="img" aria-label="IM社名の先頭ビットマップ"></canvas>
         </div>
     </Teleport>
+    <CarTypeEditor ref="carTypeEditor" :directory="directory" :files="files.map(file => file.filename)" :disabled="disabled"
+        @saved="(folder, message) => emit('carTypeSaved', folder, message)" />
 </template>
 
 <style scoped src="../styles/fileGrid.css"></style>
@@ -283,6 +300,9 @@ const backgroundColumns = computed(() => columns.value
 .im-preview canvas { display: block; max-width: 100%; height: auto; }
 
 .filename-cell { user-select: none; }
+.editable-car-type { display: flex; align-items: center; justify-content: flex-end; cursor: context-menu; }
+.car-type-arrow { margin-left: 2px; visibility: hidden; }
+.editable-car-type:hover .car-type-arrow { visibility: visible; }
 .other-files-heading td { background: #edf4fd; color: #255b9f; border-top: 1px solid #cbd5e1; }
 .individual-info-with-details { display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; }
 .individual-info-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

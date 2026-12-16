@@ -431,6 +431,10 @@ const allFileCount = computed(() => writeFiles.value.length);
 interface UpdateInfo { update_no: string; update_ver: string; condition: string; car_type: string }
 interface FileUpdates { files: Record<string, UpdateInfo[]>; warnings: string[] }
 const fileUpdates = ref<FileUpdates>({ files: {}, warnings: [] });
+async function onCarTypeSaved(directory: string, message: string) {
+    await appendMessage(message);
+    if (!disposed && displayedDirectory.value === directory) await refreshMatchedFiles();
+}
 function expandOptionFiles(files: typeof writeFiles.value, infos: Map<string, FileIndividualInfo>, updatesByFile: FileUpdates) {
     return files.flatMap(file => {
         const updates = updatesByFile.files[file.filename];
@@ -1854,6 +1858,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 				<div v-show="activeOptionTab === 'files'" id="option-panel-files" class="option-tab-panel"
 					role="tabpanel" aria-labelledby="option-tab-files" tabindex="0">
 					<OptionGrid :directory="displayedDirectory" :files="optionFiles" :other-files="generalFiles" :other-files-loading="directoryFilesLoading" :other-files-error="directoryFilesError"
+						@car-type-saved="onCarTypeSaved"
 						:disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-bm-parameter="openBmParameter($event)" @open-file="openGridFile" @open-other-file="openGridFile($event, false, true)" />
 				</div>
                 <div v-if="features.reportManagement" v-show="activeOptionTab === 'reports'" id="option-panel-reports" class="option-tab-panel"
