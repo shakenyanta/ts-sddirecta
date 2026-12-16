@@ -1,4 +1,4 @@
-//! TS-MAIN rows share condition and car-type fields of FILE-BC update number 11.
+//! TS-MAIN rows share the version, condition and car-type fields of FILE-BC record 11.
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::{Path, PathBuf}};
 
@@ -12,21 +12,40 @@ pub struct MainUpdateData {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum UpdateField { CarType, Condition }
+pub enum UpdateField { CarType, Condition, Version }
 
 impl UpdateField {
     fn label(self) -> &'static str {
-        match self { Self::CarType => "車種", Self::Condition => "条件" }
+        match self { Self::CarType => "車種", Self::Condition => "条件", Self::Version => "更新Ver" }
     }
     fn offset(self) -> usize {
-        match self { Self::CarType => 24, Self::Condition => 12 }
+        match self { Self::CarType => 24, Self::Condition => 12, Self::Version => 4 }
+    }
+    fn length(self) -> usize {
+        match self { Self::Version => 8, _ => 2 }
     }
     fn accepts(self, value: &str) -> bool {
         match self {
             Self::CarType => matches!(value, "9 " | "1 " | "  "),
             Self::Condition => matches!(value, "00" | "01" | "02"),
+            Self::Version => valid_version(value),
         }
     }
+}
+
+fn valid_version(value: &str) -> bool {
+    if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_digit()) { return false; }
+    let year = 2000 + value[..2].parse::<u32>().unwrap();
+    let month = value[2..4].parse::<u32>().unwrap();
+    let day = value[4..6].parse::<u32>().unwrap();
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
 }
 
 fn require_pro(edition: crate::edition::Edition) -> Result<(), String> {
@@ -53,7 +72,7 @@ fn field_offset(bytes: &[u8], field: UpdateField) -> Result<usize, String> {
     let (index, record) = matching.next().ok_or("FILE-BCに更新No=11の有効なレコードがありません")?;
     if matching.next().is_some() { return Err("FILE-BCの更新No=11が重複しています".into()); }
     let offset = field.offset();
-    if !record[offset..offset + 2].iter().all(|b| (0x20..=0x7E).contains(b)) {
+    if !record[offset..offset + field.length()].iter().all(|b| (0x20..=0x7E).contains(b)) {
         return Err(format!("FILE-BCの{}の値が不正です", field.label()));
     }
     Ok(index * 32 + offset)
@@ -79,7 +98,7 @@ pub async fn read_main_update(directory: String, filename: String, files: Vec<St
         Ok(MainUpdateData {
             source_filename: path.file_name().unwrap().to_string_lossy().into_owned(),
             source_path: path.to_string_lossy().into_owned(),
-            value: String::from_utf8_lossy(&source[offset..offset + 2]).into_owned(),
+            value: String::from_utf8_lossy(&source[offset..offset + field.length()]).into_owned(),
             source,
         })
     }).await.map_err(|e| e.to_string())?
@@ -89,7 +108,7 @@ fn update(path: &Path, expected: &[u8], value: &str, field: UpdateField) -> Resu
     if !field.accepts(value) { return Err(format!("{}の選択値が不正です", field.label())); }
     let offset = field_offset(expected, field)?;
     let mut bytes = expected.to_vec();
-    bytes[offset..offset + 2].copy_from_slice(value.as_bytes());
+    bytes[offset..offset + field.length()].copy_from_slice(value.as_bytes());
     let mut staged = tempfile::NamedTempFile::new_in(path.parent().ok_or("保存先がありません")?)
         .map_err(|e| format!("保存の準備に失敗しました: {e}"))?;
     staged.write_all(&bytes).and_then(|_| staged.as_file().sync_all())
@@ -97,7 +116,7 @@ fn update(path: &Path, expected: &[u8], value: &str, field: UpdateField) -> Resu
     if fs::read(path).map_err(|e| format!("FILE-BCを読み込めません: {e}"))? != expected {
         return Err("FILE-BCが他の操作で変更されています。キャンセルして表示を更新してください".into());
     }
-    if &expected[offset..offset + 2] != value.as_bytes() {
+    if &expected[offset..offset + field.length()] != value.as_bytes() {
         staged.persist(path).map_err(|e| format!("FILE-BCを更新できません: {e}"))?;
     }
     Ok(())
@@ -125,7 +144,7 @@ pub async fn update_main_update(directory: String, filename: String, files: Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use UpdateField::{CarType, Condition};
+    use UpdateField::{CarType, Condition, Version};
     fn record() -> Vec<u8> {
         let mut bytes = vec![b' '; 64];
         bytes[..4].copy_from_slice(b"01FU");
@@ -232,5 +251,32 @@ mod tests {
         let mut duplicate = original.clone();
         duplicate[..4].copy_from_slice(b"11FU");
         assert!(field_offset(&duplicate, Condition).is_err());
+    }
+
+    #[test]
+    fn version_updates_only_eight_ascii_bytes_and_validates_calendar_dates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("FILE-BC.003");
+        let mut original = record();
+        original[36..44].copy_from_slice(b"26061502");
+        fs::write(&path, &original).unwrap();
+        for value in ["26061600", "24022999", "00022909", "99123199"] {
+            let before = fs::read(&path).unwrap();
+            update(&path, &before, value, Version).unwrap();
+            let after = fs::read(&path).unwrap();
+            assert_eq!(&after[36..44], value.as_bytes());
+            assert_eq!(&after[..36], &original[..36]);
+            assert_eq!(&after[44..], &original[44..]);
+        }
+        let before = fs::read(&path).unwrap();
+        for value in ["23022901", "26043100", "26000000", "26130100", "26010000",
+            "260615_02", "2606150", "260615100", "260615AA", "２６０６１５０２"] {
+            assert!(update(&path, &before, value, Version).is_err(), "{value}");
+        }
+        assert!(update(&path, &original, "26061602", Version).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let mut invalid = before.clone();
+        invalid[43] = 0xFF;
+        assert!(field_offset(&invalid, Version).is_err());
     }
 }

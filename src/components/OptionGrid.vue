@@ -16,15 +16,17 @@ const props = defineProps<{ files: GridFile[]; otherFiles?: GridFile[]; otherFil
 const emit = defineEmits<{ openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; analyzeDailyReport: [filename: string]; mainUpdateSaved: [directory: string, message: string] }>();
 const mainUpdateEditor = ref<InstanceType<typeof MainUpdateEditor> | null>(null);
 function canEditMainUpdate(file: GridFile, column: string) {
-    const value = column === '車種' ? file.carType : column === '条件' ? file.condition : undefined;
-    return props.variant !== 'output' && /^TS-MAIN[0-9]*\.HEX$/i.test(file.filename) && value?.length === 2;
+    const value = column === '車種' ? file.carType : column === '条件' ? file.condition : column === '更新Ver' ? file.updateVer : undefined;
+    return props.variant !== 'output' && /^TS-MAIN[0-9]*\.HEX$/i.test(file.filename)
+        && (column === '更新Ver' ? /^\d{6}_\d{2}$/.test(value ?? '') : value?.length === 2);
 }
 function editMainUpdate(event: MouseEvent, column: string, file: GridFile) {
     if (!canEditMainUpdate(file, column) || props.disabled) return;
     event.preventDefault();
     hideImPreview();
-    void mainUpdateEditor.value?.open(file.filename, (column === '条件' ? file.condition : file.carType)!, event,
-        column === '条件' ? 'condition' : 'car_type');
+    const value = column === '更新Ver' ? file.updateVer : column === '条件' ? file.condition : file.carType;
+    void mainUpdateEditor.value?.open(file.filename, value!, event,
+        column === '更新Ver' ? 'version' : column === '条件' ? 'condition' : 'car_type');
 }
 
 function isDailyReport(file: GridFile): boolean {
@@ -233,10 +235,9 @@ const backgroundColumns = computed(() => columns.value
                             <template v-else>{{ file.individualInfo }}</template>
                         </template>
                         <template v-else-if="column.label === '更新No'">{{ file.updateNo }}</template>
-                        <template v-else-if="column.label === '更新Ver'">{{ file.updateVer }}</template>
-                        <template v-else-if="column.label === '条件' || column.label === '車種'">
-                            <span v-if="canEditMainUpdate(file, column.label)" class="editable-car-type" :title="`右クリックで${column.label}設定を変更`">{{ column.label === '条件' ? file.condition : file.carType }}<span class="car-type-arrow" aria-hidden="true">▾</span></span>
-                            <template v-else>{{ column.label === '条件' ? file.condition : file.carType }}</template>
+                        <template v-else-if="column.label === '更新Ver' || column.label === '条件' || column.label === '車種'">
+                            <span v-if="canEditMainUpdate(file, column.label)" class="editable-car-type" :title="`右クリックで${column.label}設定を変更`">{{ column.label === '更新Ver' ? file.updateVer : column.label === '条件' ? file.condition : file.carType }}<span class="car-type-arrow" aria-hidden="true">▾</span></span>
+                            <template v-else>{{ column.label === '更新Ver' ? file.updateVer : column.label === '条件' ? file.condition : file.carType }}</template>
                         </template>
                     </td>
                 </tr>

@@ -16,7 +16,7 @@ function editor(invoke) {
     invoke, window: { innerWidth: 1000, innerHeight: 600 },
   };
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-  const api = new Function(...Object.keys(bindings), `${js}; return { open, choose, save, close, dialog, stage, error, snapshot };`)(...Object.values(bindings));
+  const api = new Function(...Object.keys(bindings), `${js}; return { open, choose, save, close, dialog, stage, error, snapshot, versionDraft, calendarDays, clampVersionDay, confirmVersion };`)(...Object.values(bindings));
   const dialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; }, querySelector() { return { focus() {} }; } };
   api.dialog.value = dialog;
   return { ...api, props, events, changed: () => changed() };
@@ -189,4 +189,72 @@ test('only the TS-MAIN HEX car cells open the editor and respect busy state', ()
   props.variant = 'output';
   grid.editMainUpdate(event, '条件', { ...file, condition: '00' });
   assert.equal(calls.length, 4);
+  props.variant = 'files';
+  grid.editMainUpdate(event, '更新Ver', { ...file, updateVer: '260615_02' });
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4][1], '260615_02');
+  assert.equal(calls[4][3], 'version');
+  grid.editMainUpdate(event, '更新Ver', { ...file, updateVer: '' });
+  grid.editMainUpdate(event, '更新Ver', { ...file, updateVer: '260615_2' });
+  props.disabled = true;
+  grid.editMainUpdate(event, '更新Ver', { ...file, updateVer: '260615_02' });
+  props.disabled = false;
+  props.variant = 'output';
+  grid.editMainUpdate(event, '更新Ver', { ...file, updateVer: '260615_02' });
+  assert.equal(calls.length, 5);
+});
+
+test('version calendar starts from the current value and saves only after both confirmations', async () => {
+  const calls = [];
+  const state = editor(async (command, args) => { calls.push([command, args]); return { ...data, value: '26061502' }; });
+  await state.open('TS-MAIN3.HEX', '260615_02', { clientX: 0, clientY: 0 }, 'version');
+  assert.equal(state.stage.value, 'version');
+  assert.deepEqual(state.versionDraft.value, { year: 2026, month: 6, day: 15, tens: '0', ones: '2' });
+  assert.equal(state.calendarDays.value[0], null); // June 2026 begins on Monday.
+  assert.equal(state.calendarDays.value.filter(day => day !== null).length, 30);
+  await state.confirmVersion();
+  assert.equal(calls.length, 0);
+  assert.equal(state.dialog.value.open, false);
+  await state.open('TS-MAIN3.HEX', '260615_02', { clientX: 0, clientY: 0 }, 'version');
+  Object.assign(state.versionDraft.value, { year: 2024, month: 2, day: 29, tens: '9', ones: '9' });
+  await state.confirmVersion();
+  assert.equal(state.stage.value, 'confirm');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].field, 'version');
+  await state.save();
+  assert.equal(calls[1][1].value, '24022999');
+  assert.equal(calls[1][1].field, 'version');
+  assert.match(state.events[0][2], /更新Ver設定を 260615_02 → 240229_99/);
+});
+
+test('version month and year changes clamp the selected day including leap years', async () => {
+  const state = editor(async () => data);
+  await state.open('TS-MAIN.HEX', '240131_00', { clientX: 0, clientY: 0 }, 'version');
+  state.versionDraft.value.month = 2;
+  state.clampVersionDay();
+  assert.equal(state.versionDraft.value.day, 29);
+  state.versionDraft.value.year = 2025;
+  state.clampVersionDay();
+  assert.equal(state.versionDraft.value.day, 28);
+  assert.equal(state.calendarDays.value.filter(day => day !== null).length, 28);
+});
+
+test('invalid version dates, cancellation and external changes cannot save', async () => {
+  const calls = [];
+  const state = editor(async command => { calls.push(command); return { ...data, value: '26061503' }; });
+  await state.open('TS-MAIN.HEX', '230229_00', { clientX: 0, clientY: 0 }, 'version');
+  assert.match(state.error.value, /日付が不正/);
+  await state.save();
+  assert.equal(calls.length, 0);
+  await state.open('TS-MAIN.HEX', '260615_02', { clientX: 0, clientY: 0 }, 'version');
+  state.versionDraft.value.day = 16;
+  state.close();
+  await state.save();
+  assert.equal(calls.length, 0);
+  await state.open('TS-MAIN.HEX', '260615_02', { clientX: 0, clientY: 0 }, 'version');
+  state.versionDraft.value.day = 16;
+  await state.confirmVersion();
+  assert.match(state.error.value, /値が変わって/);
+  await state.save();
+  assert.deepEqual(calls, ['read_main_update']);
 });
