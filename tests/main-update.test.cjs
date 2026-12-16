@@ -3,16 +3,16 @@ const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
 const ts = require('typescript');
 
-// Run the editor's real handlers with only Vue and IPC boundaries replaced.
+// Exercise the shared condition/car-type editor with Vue and IPC boundaries replaced.
 function editor(invoke) {
-  const source = readFileSync('src/components/CarTypeEditor.vue', 'utf8')
+  const source = readFileSync('src/components/MainUpdateEditor.vue', 'utf8')
     .match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\r?$/gm, '');
   const props = { directory: 'C:\\source', files: ['TS-MAIN3.HEX', 'FILE-BC.003'], disabled: false };
   const events = [];
   let changed;
   const bindings = {
     defineProps: () => props, defineEmits: () => (...args) => events.push(args), defineExpose: () => {},
-    ref: value => ({ value }), nextTick: async () => {}, watch: (_, callback) => { changed = callback; },
+    ref: value => ({ value }), computed: get => ({ get value() { return get(); } }), nextTick: async () => {}, watch: (_, callback) => { changed = callback; },
     invoke, window: { innerWidth: 1000, innerHeight: 600 },
   };
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
@@ -34,7 +34,7 @@ test('same selection and cancellation never write; changed selection waits for c
   await open(state);
   await state.choose('1 ');
   assert.equal(state.stage.value, 'confirm');
-  assert.deepEqual(calls.map(call => call[0]), ['read_car_type']);
+  assert.deepEqual(calls.map(call => call[0]), ['read_main_update']);
   state.close();
   await state.save();
   assert.equal(calls.length, 1);
@@ -46,7 +46,7 @@ test('NONE saves spaces only on confirmation and emits a refresh after success',
   await open(state);
   await state.choose('  ');
   await state.save();
-  assert.equal(calls[1][0], 'update_car_type');
+  assert.equal(calls[1][0], 'update_main_update');
   assert.equal(calls[1][1].value, '  ');
   assert.deepEqual(calls[1][1].expectedSource, data.source);
   assert.equal(calls[1][1].sourceFilename, 'FILE-BC.003');
@@ -62,7 +62,7 @@ test('stale values and save failures stay visible without reporting success', as
   assert.match(stale.error.value, /値が変わって/);
   assert.equal(stale.snapshot.value, null);
   const failed = editor(async command => {
-    if (command === 'update_car_type') throw new Error('アクセス拒否');
+    if (command === 'update_main_update') throw new Error('アクセス拒否');
     return data;
   });
   await open(failed);
@@ -92,7 +92,7 @@ test('disabled state and repeated save clicks cannot issue additional writes', a
   let finish;
   let writes = 0;
   const state = editor(command => {
-    if (command === 'read_car_type') return Promise.resolve(data);
+    if (command === 'read_main_update') return Promise.resolve(data);
     writes++;
     return new Promise(resolve => { finish = resolve; });
   });
@@ -112,6 +112,44 @@ test('disabled state and repeated save clicks cannot issue additional writes', a
   assert.equal(state.dialog.value.open, false);
 });
 
+test('condition choices wait for confirmation, save ASCII values, and leave same values unchanged', async () => {
+  for (const value of ['00', '01', '02']) {
+    const calls = [];
+    const current = value === '00' ? '02' : '00';
+    const state = editor(async (command, args) => {
+      calls.push([command, args]);
+      return { ...data, value: current };
+    });
+    await state.open('TS-MAIN3.HEX', current, { clientX: 900, clientY: 100 }, 'condition');
+    await state.choose(current);
+    assert.equal(calls.length, 0);
+    await state.open('TS-MAIN3.HEX', current, { clientX: 900, clientY: 100 }, 'condition');
+    await state.choose(value);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1].field, 'condition');
+    await state.save();
+    assert.equal(calls[1][0], 'update_main_update');
+    assert.equal(calls[1][1].field, 'condition');
+    assert.equal(calls[1][1].value, value);
+    assert.match(state.events[0][2], /条件設定/);
+  }
+});
+
+test('condition cancel and stale reads never save', async () => {
+  const calls = [];
+  const state = editor(async (command, args) => { calls.push(command); return { ...data, value: '00' }; });
+  await state.open('TS-MAIN.HEX', '00', { clientX: 0, clientY: 0 }, 'condition');
+  await state.choose('02');
+  state.close();
+  await state.save();
+  assert.deepEqual(calls, ['read_main_update']);
+  await state.open('TS-MAIN.HEX', '01', { clientX: 0, clientY: 0 }, 'condition');
+  await state.choose('02');
+  await state.save();
+  assert.match(state.error.value, /値が変わって/);
+  assert.deepEqual(calls, ['read_main_update', 'read_main_update']);
+});
+
 test('only the TS-MAIN HEX car cells open the editor and respect busy state', () => {
   const source = readFileSync('src/components/OptionGrid.vue', 'utf8')
     .match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\r?$/gm, '');
@@ -121,26 +159,34 @@ test('only the TS-MAIN HEX car cells open the editor and respect busy state', ()
     useGridColumnResize: () => ({ resizedWidths: { value: null } }),
   };
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-  const grid = new Function(...Object.keys(bindings), `${js}; return { canEditCarType, editCarType, carTypeEditor };`)(...Object.values(bindings));
+  const grid = new Function(...Object.keys(bindings), `${js}; return { canEditMainUpdate, editMainUpdate, mainUpdateEditor };`)(...Object.values(bindings));
   const calls = [];
-  grid.carTypeEditor.value = { open: (...args) => calls.push(args) };
+  grid.mainUpdateEditor.value = { open: (...args) => calls.push(args) };
   let prevented = 0;
   const event = { preventDefault() { prevented++; } };
   for (const filename of ['TS-MAIN.HEX', 'TS-MAIN2.HEX', 'ts-main003.hex']) {
-    grid.editCarType(event, '車種', { filename, carType: '9 ' });
+    grid.editMainUpdate(event, '車種', { filename, carType: '9 ' });
   }
   assert.equal(calls.length, 3);
   for (const filename of ['_TS-MAIN3.HEX', 'TS-MAIN３.HEX', 'TS-MAIN3.bin', 'TS-MAINA.HEX']) {
-    grid.editCarType(event, '車種', { filename, carType: '9 ' });
+    grid.editMainUpdate(event, '車種', { filename, carType: '9 ' });
   }
   const file = { filename: 'TS-MAIN3.HEX', carType: '9 ' };
-  grid.editCarType(event, '条件', file);
-  grid.editCarType(event, '車種', { ...file, carType: '' });
+  grid.editMainUpdate(event, '条件', file);
+  grid.editMainUpdate(event, '車種', { ...file, carType: '' });
   props.disabled = true;
-  grid.editCarType(event, '車種', file);
+  grid.editMainUpdate(event, '車種', file);
   props.disabled = false;
   props.variant = 'output';
-  grid.editCarType(event, '車種', file);
+  grid.editMainUpdate(event, '車種', file);
   assert.equal(calls.length, 3);
   assert.equal(prevented, 3);
+  props.variant = 'files';
+  grid.editMainUpdate(event, '条件', { ...file, condition: '00' });
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3][1], '00');
+  assert.equal(calls[3][3], 'condition');
+  props.variant = 'output';
+  grid.editMainUpdate(event, '条件', { ...file, condition: '00' });
+  assert.equal(calls.length, 4);
 });

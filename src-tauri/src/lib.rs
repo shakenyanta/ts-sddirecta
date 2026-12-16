@@ -16,7 +16,7 @@ mod bm_edit;
 mod daily_report;
 mod edition;
 mod file_bc;
-mod car_type;
+mod main_update;
 mod file_icon;
 mod individual_info;
 mod matching_files;
@@ -884,8 +884,8 @@ pub fn run() {
             bm_parameter::read_bm_parameter,
             bm_parameter::edit_bm_parameter,
             bm_parameter::update_bm_parameter,
-            car_type::read_car_type,
-            car_type::update_car_type,
+            main_update::read_main_update,
+            main_update::update_main_update,
             receipt::read_receipts,
             read_daily_report,
             open_diagnostic_log,

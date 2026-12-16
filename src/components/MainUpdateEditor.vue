@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 
 const props = defineProps<{ directory: string; files: string[]; disabled?: boolean }>();
 const emit = defineEmits<{ saved: [directory: string, message: string] }>();
-const choices = [
+type UpdateField = 'car_type' | 'condition';
+const field = ref<UpdateField>('car_type');
+const fieldLabel = computed(() => field.value === 'condition' ? '条件' : '車種');
+const choices = computed(() => field.value === 'condition' ? [
+    { value: '00', label: '00:強制' },
+    { value: '01', label: '01:比較小' },
+    { value: '02', label: '02:比較大' },
+] : [
     { value: '9 ', label: '9:FOMMAT' },
     { value: '1 ', label: '1:RAMCLR' },
     { value: '  ', label: ':NONE' },
-];
+]);
 interface Snapshot { source_filename: string; source_path: string; source: number[]; value: string }
 const dialog = ref<HTMLDialogElement | null>(null);
 const target = ref<{ filename: string; current: string; directory: string; files: string[] } | null>(null);
@@ -29,9 +36,10 @@ function close() {
     error.value = '';
 }
 
-async function open(filename: string, current: string, event: MouseEvent) {
+async function open(filename: string, current: string, event: MouseEvent, updateField: UpdateField = 'car_type') {
     if (props.disabled || saving.value) return;
     close();
+    field.value = updateField;
     target.value = { filename, current, directory: props.directory, files: [...new Set(props.files)] };
     stage.value = 'menu';
     position.value = {
@@ -43,7 +51,7 @@ async function open(filename: string, current: string, event: MouseEvent) {
 }
 
 function label(value: string) {
-    return choices.find(choice => choice.value === value)?.label ?? value.trim();
+    return choices.value.find(choice => choice.value === value)?.label ?? value.trim();
 }
 
 async function choose(value: string) {
@@ -54,8 +62,8 @@ async function choose(value: string) {
     replacement.value = value;
     stage.value = 'loading';
     try {
-        const data = await invoke<Snapshot>('read_car_type', {
-            directory: edit.directory, filename: edit.filename, files: edit.files,
+        const data = await invoke<Snapshot>('read_main_update', {
+            directory: edit.directory, filename: edit.filename, files: edit.files, field: field.value,
         });
         if (request !== currentRequest) return;
         if (data.value !== edit.current) throw new Error('FILE-BCの値が変わっています。キャンセルして表示を更新してください。');
@@ -74,11 +82,11 @@ async function save() {
     if (!edit || !data || saving.value || props.disabled || error.value) return;
     saving.value = true;
     try {
-        await invoke('update_car_type', {
+        await invoke('update_main_update', {
             directory: edit.directory, filename: edit.filename, files: edit.files,
-            sourceFilename: data.source_filename, expectedSource: data.source, value: replacement.value,
+            sourceFilename: data.source_filename, expectedSource: data.source, value: replacement.value, field: field.value,
         });
-        emit('saved', edit.directory, `${data.source_filename}：車種設定を ${label(data.value)} → ${label(replacement.value)} に変更しました`);
+        emit('saved', edit.directory, `${data.source_filename}：${fieldLabel.value}設定を ${label(data.value)} → ${label(replacement.value)} に変更しました`);
         saving.value = false;
         close();
     } catch (reason) {
@@ -95,7 +103,7 @@ defineExpose({ open });
 <template>
     <Teleport to="body">
         <dialog ref="dialog" class="car-type-dialog" :class="{ 'car-type-menu': stage === 'menu' }"
-            :style="stage === 'menu' ? position : undefined" aria-label="車種設定"
+            :style="stage === 'menu' ? position : undefined" :aria-label="`${fieldLabel}設定`"
             @cancel.prevent="close" @click="stage === 'menu' && $event.target === dialog && close()">
             <template v-if="stage === 'menu'">
                 <button v-for="choice in choices" :key="choice.value" type="button"
@@ -106,7 +114,7 @@ defineExpose({ open });
             <template v-else>
                 <p v-if="stage === 'loading'" role="status">FILE-BCを確認しています…</p>
                 <template v-else-if="snapshot">
-                    <p>次のファイルの車種設定を変更します。</p>
+                    <p>次のファイルの{{ fieldLabel }}設定を変更します。</p>
                     <p class="source-path">保存先：{{ snapshot.source_path.replace(/^\\\\\?\\UNC\\/, '\\\\').replace(/^\\\\\?\\/, '') }}</p>
                     <p>変更内容：{{ label(snapshot.value) }} → {{ label(replacement) }}</p>
                     <p>同じFILE-BCを参照するTS-MAIN系の各行に反映されます。</p>

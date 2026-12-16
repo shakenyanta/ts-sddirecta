@@ -253,7 +253,7 @@ test('parameter1 opens, edits and updates the selected file', async t => {
 test('both parameter files show the details icon and retain individual information', async () => {
   const { descriptor } = parse(readFileSync('src/components/OptionGrid.vue', 'utf8'));
   const Grid = compile(compileScript(descriptor, { id: 'bm-grid-test', inlineTemplate: true }).content, name => {
-    if (name === './CarTypeEditor.vue') return { default: { render: () => null } };
+    if (name === './MainUpdateEditor.vue') return { default: { render: () => null } };
     if (name.endsWith('/gridColumnResize')) return { useGridColumnResize: () => ({ resizedWidths: vue.ref(null) }) };
     if (name.endsWith('/fileTimestamp')) return { formatFileTimestamp: () => '' };
     return require(name);
