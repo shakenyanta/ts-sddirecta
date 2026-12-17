@@ -1,20 +1,20 @@
-export interface DailyReportField { name: string; size: number; format?: 'datetime' | 'payment' }
+export interface DailyReportField { name: string; size: number; format?: 'datetime' | 'payment' | 'longitude' | 'latitude' }
 export interface DailyReportRecord { offset: number; length: number; stopCount: number }
 export interface DailyReportResult {
     records: DailyReportRecord[];
     warnings: string[];
     checksum: string | null;
 }
-export interface DailyReportRow extends DailyReportField { content: string; detail: string }
+export interface DailyReportRow extends DailyReportField { fieldIndex: number; content: string; detail: string }
 
 // 「スタートアドレス」「文字数」は解析情報であり、ファイルから消費する項目には含めない。
 export const dailyReportFields: readonly DailyReportField[] = [
     { name: 'ヘッダ', size: 1 },
-    { name: '乗車:経度', size: 4 },
-    { name: '乗車:緯度', size: 3 },
+    { name: '乗車:経度', size: 4, format: 'longitude' },
+    { name: '乗車:緯度', size: 3, format: 'latitude' },
     { name: '乗車:日時(日月年時分)', size: 5, format: 'datetime' },
-    { name: '降車:経度', size: 4 },
-    { name: '降車:緯度', size: 3 },
+    { name: '降車:経度', size: 4, format: 'longitude' },
+    { name: '降車:緯度', size: 3, format: 'latitude' },
     { name: '降車:日時(日月年時分)', size: 5, format: 'datetime' },
     { name: '人数', size: 1 },
     { name: '料金', size: 4 },
@@ -124,10 +124,22 @@ function formatDateTime(content: string): string {
     return `${year}年${content.slice(2, 4)}月${content.slice(0, 2)}日 ${content.slice(6, 8)}時${content.slice(8, 10)}分`;
 }
 
+function formatCoordinate(content: string, longitude: boolean): string {
+    // 経度の先頭1桁は測位状態。残りは度・分・秒のBCD。
+    if (!(longitude ? /^[01]\d{7}$/ : /^\d{6}$/).test(content)) return '座標不正';
+    const coordinate = longitude ? content.slice(1) : content;
+    const degrees = coordinate.slice(0, -4);
+    const minutes = coordinate.slice(-4, -2);
+    const seconds = coordinate.slice(-2);
+    return `${Number(degrees)}度${minutes}分${seconds}秒${longitude && content[0] === '0' ? '(未測位)' : ''}`;
+}
+
 function formatDetail(field: DailyReportField, content: string): string {
     switch (field.format) {
         case 'datetime': return formatDateTime(content);
         case 'payment': return paymentTypeDictionary[content] ?? '未定義';
+        case 'longitude': return formatCoordinate(content, true);
+        case 'latitude': return formatCoordinate(content, false);
         default: return '';
     }
 }
@@ -197,6 +209,8 @@ export function dailyReportRows(bytes: Uint8Array, record?: DailyReportRecord, s
         const content = record ? hex(bytes.subarray(source, source + field.size)) : '';
         const row = {
             ...field,
+            // 表示位置や降車・立寄の名称に依存しない、固定項目定義の識別子。
+            fieldIndex: index,
             name: stopIndex > 0 && index >= 4 && index <= 6 ? field.name.replace('降車', `立寄${stopIndex}`) : field.name,
             content,
             detail: record ? formatDetail(field, content) : '',

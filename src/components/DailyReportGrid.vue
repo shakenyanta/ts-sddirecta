@@ -2,9 +2,11 @@
 import { computed } from 'vue';
 import ArrowButton from './ArrowButton.vue';
 import { useGridColumnResize } from '../utils/gridColumnResize';
+import type { DailyReportRow } from '../utils/dailyReport';
 
-defineProps<{
-    rows: { name: string; size: number; content: string; detail: string }[];
+const props = defineProps<{
+    rows: DailyReportRow[];
+    previousRows?: DailyReportRow[];
     stopIndex: number;
     stopCount: number;
     disabled?: boolean;
@@ -19,6 +21,21 @@ const columns = computed(() => [
     { label: '詳細', width: 200 },
 ].map((column, index) => ({ ...column, width: resizedWidths.value?.[index] ?? column.width })));
 const tableWidth = computed(() => columns.value.reduce((sum, column) => sum + column.width, 0));
+const displayRows = computed(() => {
+    const previous = new Map(props.previousRows?.map(row => [row.fieldIndex, row]));
+    return props.rows.map(row => {
+        const before = previous.get(row.fieldIndex);
+        return {
+            ...row,
+            previousContent: before && before.content !== row.content ? before.content : undefined,
+            previousDetail: before && before.detail !== row.detail ? before.detail : undefined,
+        };
+    });
+});
+function cellTitle(value: string, previous: string | undefined) {
+    return previous === undefined ? value || undefined
+        : `変更前：${previous || '（空欄）'}\n現在：${value || '（空欄）'}`;
+}
 </script>
 
 <template>
@@ -40,7 +57,7 @@ const tableWidth = computed(() => columns.value.reduce((sum, column) => sum + co
                             </tr>
                         </thead>
                         <tbody>
-                            <tr v-for="(row, index) in rows" :key="index" :class="{ 'stop-row': index >= 4 && index <= 6 }">
+                            <tr v-for="(row, index) in displayRows" :key="row.fieldIndex" :class="{ 'stop-row': index >= 4 && index <= 6 }">
                                 <td>{{ index + 1 }}</td>
                                 <td>{{ row.size }}</td>
                                 <td :title="row.name">
@@ -56,8 +73,10 @@ const tableWidth = computed(() => columns.value.reduce((sum, column) => sum + co
                                         </div>
                                     </div>
                                 </td>
-                                <td :title="row.content">{{ row.content }}</td>
-                                <td :title="row.detail || undefined">{{ row.detail }}</td>
+                                <td :class="{ 'changed-cell': row.previousContent !== undefined }"
+                                    :title="cellTitle(row.content, row.previousContent)">{{ row.content }}</td>
+                                <td :class="{ 'changed-cell': row.previousDetail !== undefined }"
+                                    :title="cellTitle(row.detail, row.previousDetail)">{{ row.detail }}</td>
                             </tr>
                         </tbody>
                     </table>
@@ -75,6 +94,7 @@ th, td { border-right-color: #cee2d5; border-bottom-color: #cee2d5; }
 th { background: #ddefe3; color: #246b45; }
 tbody tr:nth-child(even) { background: #eff8f2; }
 tbody tr:hover { background: #e2f1e7; }
+tbody td.changed-cell { background: #fff0ad; box-shadow: inset 3px 0 #d49a00; }
 .column-resizer:hover { background: #a7d3b5; }
 tbody td:nth-child(2) { text-align: center; }
 tbody td:nth-child(3), tbody td:nth-child(4), tbody td:nth-child(5) { text-align: left; }
@@ -83,7 +103,8 @@ tbody td:nth-child(4) { font-family: Consolas, monospace; }
 .field-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .stop-controls { display: flex; align-items: center; flex-shrink: 0; gap: 4px; margin-left: auto; white-space: nowrap; color: #52647c; }
 .stop-label { padding: 0 4px; border-radius: 3px; background: #dbeafe; color: #1e40af; font-weight: 700; }
-.stop-controls :deep(.arrow-button) { width: 24px; height: 16px; }
+.stop-controls :deep(.arrow-button) { width: 22px; height: 14px; padding: 0; }
+.stop-controls :deep(.arrow-button svg) { width: 12px; height: 12px; }
 .stop-count { font-variant-numeric: tabular-nums; }
 .stop-row td:nth-child(3) { color: #255b9f; }
 </style>

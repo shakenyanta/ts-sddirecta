@@ -74,6 +74,47 @@ test('stop switching changes only the three alighting rows and keeps the rest al
   }
 });
 
+test('coordinate details decode boarding, alighting and stops without changing raw contents', () => {
+  for (const status of ['1', '0']) {
+    const entry = record(3);
+    const longitude = `${status}1352925`;
+    for (let pointIndex = 0; pointIndex < 5; pointIndex++) {
+      entry.set(Buffer.from(longitude + '344015', 'hex'), 1 + pointIndex * 12);
+    }
+    const bytes = file([entry]);
+    const original = bytes.slice();
+    const parsed = parseDailyReport(bytes);
+    for (const selected of [0, 1, 2, 3]) {
+      const rows = dailyReportRows(bytes, parsed.records[0], selected);
+      for (const index of [1, 4]) {
+        assert.equal(rows[index].content, longitude);
+        assert.equal(rows[index].detail, `135度29分25秒${status === '0' ? '(未測位)' : ''}`);
+      }
+      for (const index of [2, 5]) {
+        assert.equal(rows[index].content, '344015');
+        assert.equal(rows[index].detail, '34度40分15秒');
+      }
+    }
+    assert.deepEqual(bytes, original);
+  }
+  for (const [longitude, latitude, expectedLongitude, expectedLatitude] of [
+    ['10000000', '000000', '0度00分00秒', '0度00分00秒'],
+    ['01352925', '344015', '135度29分25秒(未測位)', '34度40分15秒'],
+    ['1135292A', '34401A', '座標不正', '座標不正'],
+    ['FFFFFFFF', 'FFFFFF', '座標不正', '座標不正'],
+    ['21352925', '344015', '座標不正', '34度40分15秒'],
+  ]) {
+    const entry = record();
+    entry.set(Buffer.from(longitude + latitude, 'hex'), 1);
+    const bytes = file([entry]);
+    const rows = dailyReportRows(bytes, parseDailyReport(bytes).records[0]);
+    assert.equal(rows[1].content, longitude);
+    assert.equal(rows[1].detail, expectedLongitude);
+    assert.equal(rows[2].content, latitude);
+    assert.equal(rows[2].detail, expectedLatitude);
+  }
+});
+
 test('date details validate BCD, calendar days and time without changing the raw contents', () => {
   for (const [raw, expected] of [
     ['1711260825', '2026年11月17日 08時25分'],
@@ -91,7 +132,7 @@ test('date details validate BCD, calendar days and time without changing the raw
     const rows = dailyReportRows(bytes, parseDailyReport(bytes).records[0]);
     assert.equal(rows[3].detail, expected, raw);
     assert.equal(rows[3].content, raw);
-    assert.ok(rows.filter((_, i) => i !== 3 && i !== 6 && i !== 11).every(row => row.detail === ''));
+    assert.ok(rows.filter(row => !row.format).every(row => row.detail === ''));
   }
   assert.ok(dailyReportRows(new Uint8Array()).every(row => row.detail === ''));
 });
@@ -189,7 +230,8 @@ test('report grid keeps five columns and sequential numbers across stop changes'
       assert.equal((row.match(/<td\b/g) || []).length, 5);
       if (index === 3 || index === 6) assert.match(row, /2026年11月17日 08時0\d分<\/td>$/);
       else if (index === 11) assert.match(row, /カード決済<\/td>$/);
-      else assert.ok(row.endsWith('<td></td>'));
+      else if ([1, 2, 4, 5].includes(index)) assert.match(row, /度\d{2}分\d{2}秒(?:\(未測位\))?<\/td>$/);
+      else assert.match(row, /<td class=""><\/td>$/);
     });
     const buttons = [...html.matchAll(/<button\b[^>]*>/g)].map(match => match[0]);
     assert.equal(buttons.length, 2);
@@ -208,7 +250,7 @@ function view(invoke, pro = true) {
     onMounted: fn => { mount = fn; }, console: { warn: () => {} },
   };
   const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const ui = new Function(...Object.keys(bindings), code + '\nreturn { report, rows, loading, error, recordIndex, stopIndex, changeRecord, changeStop };')(...Object.values(bindings));
+  const ui = new Function(...Object.keys(bindings), code + '\nreturn { report, rows, previousRows, selectedRecordIndex, loading, error, recordIndex, stopIndex, changeRecord, changeStop };')(...Object.values(bindings));
   return { ui, mount: () => mount() };
 }
 
@@ -247,4 +289,89 @@ test('lite never reads reports, and read failures leave a blank grid with an err
   assert.match(failed.ui.error.value, /missing file/);
   assert.equal(failed.ui.loading.value, false);
   assert.ok(failed.ui.rows.value.every(row => !row.content));
+});
+
+test('navigation retains the immediately previous display and ignores invalid or unchanged targets', async () => {
+  const { ui, mount } = view(async () => Array.from(file([record(3), record()])));
+  await mount();
+  assert.deepEqual(ui.previousRows.value, []);
+  let before = ui.rows.value;
+  for (const stop of [1, 2, 1, 0, 3]) {
+    ui.changeStop(stop);
+    assert.deepEqual(ui.previousRows.value, before);
+    before = ui.rows.value;
+  }
+  ui.changeRecord(1);
+  assert.deepEqual(ui.previousRows.value, before);
+  const snapshot = ui.previousRows.value;
+  ui.changeRecord(1);
+  ui.changeRecord(2);
+  ui.changeStop(1);
+  ui.changeStop(0);
+  assert.equal(ui.previousRows.value, snapshot);
+  before = ui.rows.value;
+  ui.changeRecord(0);
+  assert.deepEqual(ui.previousRows.value, before);
+});
+
+test('grid highlights changed cells by field identity, including blank values and duplicate names', async () => {
+  const { renderToString } = require('@vue/server-renderer');
+  const bytes = file([record(2)]);
+  const parsed = parseDailyReport(bytes);
+  const previousRows = dailyReportRows(bytes, parsed.records[0]);
+  const rows = dailyReportRows(bytes, parsed.records[0], 1);
+  const render = async props => (await renderToString(vue.createSSRApp(Grid, {
+    rows, stopIndex: 1, stopCount: 2, ...props,
+  }))).replace(/<!--[\s\S]*?-->/g, '');
+  assert.doesNotMatch(await render({}), /class="changed-cell"/);
+  let html = await render({ previousRows });
+  assert.equal((html.match(/class="changed-cell"/g) || []).length, 6);
+  assert.ok(html.includes(`変更前：${previousRows[4].content}\n現在：${rows[4].content}`));
+  // 重複する「その他1」の片方だけ変更し、表示順を入れ替えても識別する。
+  rows[12] = { ...rows[12], content: 'ABCDEF', detail: '追加の詳細' };
+  previousRows[13] = { ...previousRows[13], detail: '前の詳細' };
+  html = await render({ rows: [...rows].reverse(), previousRows });
+  assert.equal((html.match(/class="changed-cell"/g) || []).length, 9);
+  assert.ok(html.includes('変更前：（空欄）\n現在：追加の詳細'));
+  assert.ok(html.includes('変更前：前の詳細\n現在：（空欄）'));
+  html = await render({ previousRows: rows });
+  assert.doesNotMatch(html, /class="changed-cell"/);
+});
+
+test('selecting the 99th sale compares against the first sale and stays synchronized with arrows', async () => {
+  const records = Array.from({ length: 100 }, () => record(1));
+  records[98][25 + report.dailyReportStopLength] = 7; // 人数
+  const paymentOffset = report.dailyReportFields.slice(0, 11).reduce((sum, field) => sum + field.size, 0);
+  records[98][paymentOffset + report.dailyReportStopLength] = 1; // 支払区分：現収
+  const { ui, mount } = view(async () => Array.from(file(records)));
+  ui.selectedRecordIndex.value = 98;
+  assert.equal(ui.recordIndex.value, 0); // 読込中は移動しない。
+  await mount();
+  const first = ui.rows.value;
+  ui.selectedRecordIndex.value = 98;
+  assert.equal(ui.recordIndex.value, 98);
+  assert.equal(ui.stopIndex.value, 0);
+  assert.deepEqual(ui.previousRows.value, first);
+  assert.equal(ui.rows.value[7].content, '07');
+  const { renderToString } = require('@vue/server-renderer');
+  const html = await renderToString(vue.createSSRApp(Grid, {
+    rows: ui.rows.value, previousRows: ui.previousRows.value, stopIndex: 0, stopCount: 1,
+  }));
+  assert.equal((html.match(/class="changed-cell"/g) || []).length, 3);
+  assert.ok(html.includes('変更前：カード決済\n現在：現収'));
+  const selected = ui.rows.value;
+  ui.selectedRecordIndex.value = 98;
+  assert.deepEqual(ui.previousRows.value, first); // 同じ番号では強調を保持。
+  ui.changeRecord(99);
+  assert.equal(ui.selectedRecordIndex.value, 99);
+  assert.deepEqual(ui.previousRows.value, selected);
+  ui.changeStop(1);
+  const stop = ui.rows.value;
+  ui.selectedRecordIndex.value = 0;
+  assert.equal(ui.stopIndex.value, 0);
+  assert.deepEqual(ui.previousRows.value, stop);
+  const empty = view(async () => { throw new Error('missing'); });
+  await empty.mount();
+  empty.ui.selectedRecordIndex.value = 98;
+  assert.equal(empty.ui.recordIndex.value, 0);
 });
