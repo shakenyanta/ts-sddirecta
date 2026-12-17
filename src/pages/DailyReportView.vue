@@ -95,19 +95,11 @@ onMounted(async () => {
                     </svg>
                     {{ mapOpening ? 'MAP…' : 'MAP' }}
                 </button>
-                <details class="map-settings" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
-                    <summary aria-label="地図の測地系設定" :title="`地図の測地系設定（${datumLabel}）`">⋯</summary>
-                    <div class="map-settings-panel">
-                        <label>測地系
-                            <select v-model="mapDatum" :disabled="mapOpening" @change="mapError = ''">
-                                <option value="world">世界測地系</option>
-                                <option value="tokyo">日本測地系</option>
-                            </select>
-                        </label>
-                        <p>地図表示用の指定です。ファイルは変更しません。</p>
-                        <p v-if="mapDatum === 'tokyo'">世界測地系へ簡易変換します。変換には誤差があります。</p>
-                    </div>
-                </details>
+                <select v-model="mapDatum" class="datum-select" aria-label="地図の測地系設定"
+                    :disabled="mapOpening" @change="mapError = ''">
+                    <option value="world">世界測地系</option>
+                    <option value="tokyo">日本測地系</option>
+                </select>
             </div>
             <div class="record-controls" aria-label="営業切替">
                 <ArrowButton direction="up" label="前の営業を表示" :disabled="loading || recordIndex <= 0"
@@ -144,18 +136,13 @@ onMounted(async () => {
 .report-toolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 4px 12px; min-height: 28px; }
 h1 { flex-shrink: 0; color: #246b45; font-size: 14px; font-weight: 600; }
 .map-controls { display: flex; align-items: center; gap: 4px; }
-.map-button, .map-settings summary { display: inline-flex; align-items: center; justify-content: center; height: 22px; padding: 0 6px; gap: 4px; border: 1px solid #b8cce5; border-radius: 4px; background: #edf4fd; color: #255b9f; font: inherit; cursor: pointer; }
+.map-button { display: inline-flex; align-items: center; justify-content: center; height: 22px; padding: 0 6px; gap: 4px; border: 1px solid #b8cce5; border-radius: 4px; background: #edf4fd; color: #255b9f; font: inherit; cursor: pointer; }
 .map-button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-.map-button:hover:not(:disabled), .map-settings summary:hover { background: #dbeafe; }
+.map-button:hover:not(:disabled) { background: #dbeafe; }
 .map-button:disabled { opacity: .35; cursor: default; }
-.map-button:focus-visible, .map-settings summary:focus-visible, .map-settings select:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
-.map-settings { position: relative; }
-.map-settings summary { width: 24px; padding: 0; list-style: none; font-size: 16px; }
-.map-settings summary::-webkit-details-marker { display: none; }
-.map-settings-panel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 10; width: 260px; padding: 10px; border: 1px solid #b8cce5; border-radius: 4px; background: #fff; box-shadow: 0 3px 10px #33415526; }
-.map-settings-panel label { display: flex; align-items: center; gap: 8px; }
-.map-settings-panel select { flex: 1; min-width: 0; height: 24px; border: 1px solid #b8cce5; border-radius: 3px; color: #334155; background: #fff; font: inherit; }
-.map-settings-panel p { margin-top: 6px; color: #52647c; font-size: 11px; }
+.map-button:focus-visible, .datum-select:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+.datum-select { height: 22px; padding: 0 4px; border: 1px solid #b8cce5; border-radius: 4px; background: #fff; color: #255b9f; font: inherit; }
+.datum-select:disabled { opacity: .35; }
 .record-controls { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-shrink: 0; }
 .record-controls :deep(.arrow-button) { width: 24px; height: 22px; padding: 0; }
 .record-controls :deep(.arrow-button svg) { width: 14px; height: 14px; }
