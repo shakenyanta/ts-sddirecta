@@ -32,7 +32,7 @@ const mapNotice = computed(() => mapState.value.route?.unpositioned.length
 const rows = computed(() => dailyReportRows(bytes.value, record.value, stopIndex.value));
 const recordLabels = computed(() => report.value.records.map((entry, index) => {
     const payment = dailyReportRows(bytes.value, entry).find(row => row.format === 'payment')!;
-    return `[${index + 1}]${payment.content}:${payment.detail}`;
+    return `${String(index + 1).padStart(4, '0')} ${payment.content} ${payment.detail}`;
 }));
 const previousRows = shallowRef<DailyReportRow[]>([]);
 const selectedRecordIndex = computed({

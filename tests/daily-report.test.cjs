@@ -351,12 +351,12 @@ test('sale options show payment contents and details for every stop count, inclu
   assert.deepEqual(ui.recordLabels.value, []);
   await mount();
   assert.deepEqual(ui.recordLabels.value, [
-    '[1]01:現収', '[2]6F:交通系IC（スイカ・パスモ）決済', '[3]02:未収／チケット', '[4]FE:未定義',
+    '0001 01 現収', '0002 6F 交通系IC（スイカ・パスモ）決済', '0003 02 未収／チケット', '0004 FE 未定義',
   ]);
   ui.changeRecord(1);
   ui.changeStop(1);
   const payment = ui.rows.value.find(row => row.format === 'payment');
-  assert.equal(ui.recordLabels.value[1], `[2]${payment.content}:${payment.detail}`);
+  assert.equal(ui.recordLabels.value[1], `0002 ${payment.content} ${payment.detail}`);
   assert.equal(ui.selectedRecordIndex.value, 1);
 });
 
