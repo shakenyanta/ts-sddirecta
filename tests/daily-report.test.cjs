@@ -251,7 +251,7 @@ function view(invoke, pro = true) {
     onMounted: fn => { mount = fn; }, console: { warn: () => {} },
   };
   const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const ui = new Function(...Object.keys(bindings), code + '\nreturn { report, rows, previousRows, selectedRecordIndex, loading, error, recordIndex, stopIndex, changeRecord, changeStop, mapDatum, mapState, mapNotice, mapError, mapOpening, openMap };')(...Object.values(bindings));
+  const ui = new Function(...Object.keys(bindings), code + '\nreturn { report, rows, recordLabels, previousRows, selectedRecordIndex, loading, error, recordIndex, stopIndex, changeRecord, changeStop, mapDatum, mapState, mapNotice, mapError, mapOpening, openMap };')(...Object.values(bindings));
   return { ui, mount: () => mount() };
 }
 
@@ -337,6 +337,27 @@ test('grid highlights changed cells by field identity, including blank values an
   assert.ok(html.includes('変更前：前の詳細\n現在：（空欄）'));
   html = await render({ previousRows: rows });
   assert.doesNotMatch(html, /class="changed-cell"/);
+});
+
+test('sale options show payment contents and details for every stop count, including unknown codes', async () => {
+  const codes = [0x01, 0x6f, 0x02, 0xfe];
+  const paymentOffset = report.dailyReportFields.slice(0, 11).reduce((sum, field) => sum + field.size, 0);
+  const entries = codes.map((code, stops) => {
+    const entry = record(stops);
+    entry[paymentOffset + stops * report.dailyReportStopLength] = code;
+    return entry;
+  });
+  const { ui, mount } = view(async () => Array.from(file(entries)));
+  assert.deepEqual(ui.recordLabels.value, []);
+  await mount();
+  assert.deepEqual(ui.recordLabels.value, [
+    '[1]01:現収', '[2]6F:交通系IC（スイカ・パスモ）決済', '[3]02:未収／チケット', '[4]FE:未定義',
+  ]);
+  ui.changeRecord(1);
+  ui.changeStop(1);
+  const payment = ui.rows.value.find(row => row.format === 'payment');
+  assert.equal(ui.recordLabels.value[1], `[2]${payment.content}:${payment.detail}`);
+  assert.equal(ui.selectedRecordIndex.value, 1);
 });
 
 test('selecting the 99th sale compares against the first sale and stays synchronized with arrows', async () => {

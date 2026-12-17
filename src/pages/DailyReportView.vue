@@ -30,6 +30,10 @@ const mapState = computed(() => {
 const mapNotice = computed(() => mapState.value.route?.unpositioned.length
     ? `未測位の地点を含みます：${mapState.value.route.unpositioned.join('・')}。MAPには記録された座標を使用します。` : '');
 const rows = computed(() => dailyReportRows(bytes.value, record.value, stopIndex.value));
+const recordLabels = computed(() => report.value.records.map((entry, index) => {
+    const payment = dailyReportRows(bytes.value, entry).find(row => row.format === 'payment')!;
+    return `[${index + 1}]${payment.content}:${payment.detail}`;
+}));
 const previousRows = shallowRef<DailyReportRow[]>([]);
 const selectedRecordIndex = computed({
     get: () => recordIndex.value,
@@ -109,9 +113,9 @@ onMounted(async () => {
                 <select v-model="selectedRecordIndex" class="record-select" aria-label="表示する営業を選択"
                     :disabled="loading || !report.records.length">
                     <option v-if="!report.records.length" :value="0">—</option>
-                    <option v-for="(_, index) in report.records" :key="index" :value="index">{{ index + 1 }}営業目</option>
+                    <option v-for="(label, index) in recordLabels" :key="index" :value="index">{{ label }}</option>
                 </select>
-                <span class="record-count" aria-live="polite">/ 全{{ report.records.length }}件</span>
+                <span class="record-count" aria-live="polite">/全{{ report.records.length }}営業</span>
             </div>
         </header>
         <div class="report-messages" :class="{ empty: !loading && !error && !report.warnings.length && !mapState.error && !mapNotice && !mapError }">
