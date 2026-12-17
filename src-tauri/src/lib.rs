@@ -14,6 +14,7 @@ mod receipt;
 mod bm_parameter;
 mod bm_edit;
 mod daily_report;
+mod daily_report_map;
 mod edition;
 mod file_bc;
 mod main_update;
@@ -888,6 +889,7 @@ pub fn run() {
             main_update::update_main_update,
             receipt::read_receipts,
             read_daily_report,
+            daily_report_map::open_daily_report_map,
             open_diagnostic_log,
             open_sd_output,
             prepare_sd_write,

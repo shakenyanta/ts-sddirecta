@@ -14,6 +14,7 @@ function load(path, imports = require) {
 }
 const report = load('src/utils/dailyReport.ts');
 const { parseDailyReport, dailyReportRows } = report;
+const map = load('src/utils/dailyReportMap.ts', name => name === './dailyReport' ? report : require(name));
 
 // Coordinates/dates deliberately distinguish boarding, each stop and alighting.
 const point = n => Buffer.from([n, 0x35, 0x29, 0x25, 0x34, 0x40, n, 0x17, 0x11, 0x26, 0x08, n]);
@@ -245,12 +246,12 @@ function view(invoke, pro = true) {
   const source = readFileSync('src/pages/DailyReportView.vue', 'utf8')
     .match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\r?$/gm, '');
   let mount;
-  const bindings = { ...vue, ...report, invoke, initializeEdition: async () => {},
+  const bindings = { ...vue, ...report, ...map, invoke, initializeEdition: async () => {},
     features: vue.ref({ optionPanel: pro }), defineProps: () => ({ filename: 'FILE-AT.001' }),
     onMounted: fn => { mount = fn; }, console: { warn: () => {} },
   };
   const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const ui = new Function(...Object.keys(bindings), code + '\nreturn { report, rows, previousRows, selectedRecordIndex, loading, error, recordIndex, stopIndex, changeRecord, changeStop };')(...Object.values(bindings));
+  const ui = new Function(...Object.keys(bindings), code + '\nreturn { report, rows, previousRows, selectedRecordIndex, loading, error, recordIndex, stopIndex, changeRecord, changeStop, mapDatum, mapState, mapNotice, mapError, mapOpening, openMap };')(...Object.values(bindings));
   return { ui, mount: () => mount() };
 }
 
@@ -374,4 +375,94 @@ test('selecting the 99th sale compares against the first sale and stays synchron
   await empty.mount();
   empty.ui.selectedRecordIndex.value = 98;
   assert.equal(empty.ui.recordIndex.value, 0);
+});
+
+function mapRecord(stops = 0) {
+  const entry = record(stops);
+  for (let index = 0; index < stops + 2; index++) {
+    entry.set(Buffer.from('11352925344015', 'hex'), 1 + index * 12);
+    entry[7 + index * 12] += index;
+  }
+  return entry;
+}
+
+test('map routes include every stop in stored order and retain unpositioned coordinates', () => {
+  for (let stops = 0; stops <= 3; stops++) {
+    const entry = mapRecord(stops);
+    entry[1] = 0x01;
+    const bytes = file([entry]);
+    const original = bytes.slice();
+    const parsed = parseDailyReport(bytes);
+    const route = map.dailyReportMapRoute(bytes, parsed.records[0], 'world');
+    assert.equal(route.points.length, stops + 2);
+    assert.deepEqual(route.unpositioned, ['乗車']);
+    route.points.forEach((point, index) => {
+      assert.ok(Math.abs(point.longitude - 135.49027777777778) < 1e-10);
+      assert.ok(Math.abs(point.latitude - (34 + 40 / 60 + (15 + index) / 3600)) < 1e-10);
+    });
+    assert.deepEqual(bytes, original);
+  }
+});
+
+test('Japanese datum uses the documented approximate conversion and rejects invalid coordinates', () => {
+  const entry = mapRecord();
+  entry.set(Buffer.from('11350000350000', 'hex'), 1);
+  const bytes = file([entry]);
+  const parsed = parseDailyReport(bytes);
+  const route = map.dailyReportMapRoute(bytes, parsed.records[0], 'tokyo');
+  assert.ok(Math.abs(route.points[0].latitude - 35.00321609) < 1e-10);
+  assert.ok(Math.abs(route.points[0].longitude - 134.997217865) < 1e-10);
+  assert.throws(() => map.dailyReportMapRoute(bytes, parsed.records[0], 'unknown'), /測地系/);
+  for (const [longitude, latitude] of [
+    ['FFFFFFFF', '344015'], ['21352925', '344015'], ['11356025', '344015'],
+    ['11352960', '344015'], ['11800001', '344015'], ['11352925', '900001'],
+    ['11352925', '346015'], ['11352925', '344060'], ['11352925', '34401A'],
+  ]) {
+    const invalid = mapRecord(3);
+    invalid.set(Buffer.from(longitude + latitude, 'hex'), 1 + 2 * 12);
+    const data = file([invalid]);
+    assert.throws(() => map.dailyReportMapRoute(data, parseDailyReport(data).records[0], 'world'), /立寄2/);
+  }
+});
+
+test('MAP opens the current sale on demand, preserves comparisons and reports failures', async () => {
+  const calls = [];
+  let fail = false;
+  let complete;
+  const { ui, mount } = view(async (command, args) => {
+    if (command === 'read_daily_report') return Array.from(file([mapRecord(3), mapRecord()]));
+    calls.push([command, args]);
+    if (fail) throw new Error('browser unavailable');
+    await new Promise(resolve => { complete = resolve; });
+  });
+  await ui.openMap();
+  assert.equal(calls.length, 0);
+  await mount();
+  assert.equal(ui.mapDatum.value, 'world');
+  ui.changeStop(2);
+  const previous = ui.previousRows.value;
+  const opening = ui.openMap();
+  assert.equal(ui.mapOpening.value, true);
+  await ui.openMap();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'open_daily_report_map');
+  assert.equal(calls[0][1].points.length, 5);
+  assert.equal(ui.previousRows.value, previous);
+  complete();
+  await opening;
+  assert.equal(ui.mapOpening.value, false);
+  ui.mapDatum.value = 'tokyo';
+  ui.changeRecord(1);
+  assert.equal(calls.length, 1); // 営業変更だけではブラウザーを開かない。
+  assert.equal(ui.mapDatum.value, 'tokyo');
+  fail = true;
+  await ui.openMap();
+  assert.equal(calls[1][1].points.length, 2);
+  assert.match(ui.mapError.value, /browser unavailable/);
+  assert.equal(ui.mapOpening.value, false);
+  const invalid = view(async () => Array.from(file([record(3)])));
+  await invalid.mount();
+  assert.equal(invalid.ui.mapState.value.route, null);
+  assert.match(invalid.ui.mapState.value.error, /範囲外/);
+  await invalid.ui.openMap();
 });
