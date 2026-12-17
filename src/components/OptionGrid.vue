@@ -258,7 +258,9 @@ const backgroundColumns = computed(() => columns.value
                             <span>{{ file.filename }}</span>
                         </span>
                     </td>
-                    <td :colspan="columns.length - 2"></td>
+                    <td>{{ file.description }}</td>
+                    <td :title="file.individualInfo || undefined">{{ file.individualInfo }}</td>
+                    <td :colspan="columns.length - 4"></td>
                 </tr>
             </tbody>
         </table>

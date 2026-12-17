@@ -18,6 +18,7 @@ import { reportWebviewReady } from '../utils/webviewRecovery';
 import { resolveSourceAccess } from '../utils/sourceAccess';
 import { formatFileTimestamp } from '../utils/fileTimestamp';
 import { FileIconCache, type IconFile } from '../utils/fileIconCache';
+import { fiveMFileInfo } from '../utils/fiveMFile';
 import { parseSdDirectCsv, type AddressRange, type SdArea } from '../utils/sdDirectCsv';
 import { writePercent, writeStageLabel, sizeComment, formatByteCount, formatCardCapacity, explainSdFailure, type WritePlan, type WriteProgress, type OperationStatus } from '../utils/sdWrite';
 
@@ -517,7 +518,7 @@ let directoryFilesRequest = 0;
 const generalFiles = computed(() => {
     const tsNames = new Set(useInputDirectory.value ? [] : writeFiles.value.map(file => file.filename.toLowerCase()));
     return directoryFiles.value.filter(file => !tsNames.has(file.filename.toLowerCase())).map(file => ({
-        filename: file.filename, description: '', individualInfo: '',
+        filename: file.filename, ...fiveMFileInfo(file.filename),
         size: file.metadata.size, modifiedAt: file.metadata.modified_at,
         icon: directoryFileIcons.value.get(file.filename),
     }));
