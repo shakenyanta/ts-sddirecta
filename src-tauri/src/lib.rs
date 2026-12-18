@@ -380,8 +380,24 @@ async fn open_daily_report(filename: String, app: tauri::AppHandle) -> Result<()
     let label = format!("daily-report-{}", filename.as_bytes().iter()
         .map(|byte| format!("{byte:02x}")).collect::<String>());
     if let Some(window) = app.get_webview_window(&label) {
-        window.unminimize().map_err(|e| e.to_string())?;
-        return window.set_focus().map_err(|e| e.to_string());
+        let closing_app = app.clone();
+        let closing_label = label.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            window.destroy().map_err(|e| e.to_string())?;
+            // 同じラベルで再作成する前に、旧ウィンドウの破棄完了を待つ。
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while closing_app.get_window(&closing_label).is_some() {
+                if std::time::Instant::now() >= deadline {
+                    return Err("日報解析ウィンドウを閉じられませんでした".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(())
+        }).await.map_err(|e| e.to_string())??;
+        diagnostics::record("INFO", &format!("daily report window closed for reopen filename={filename:?}"));
+    }
+    if EXIT_WAITING.load(Ordering::SeqCst) || WRITE_RUNNING.load(Ordering::SeqCst) || sd_worker::is_busy() {
+        return Err("SD処理中または終了処理中です".into());
     }
     let mut query = tauri::Url::parse("http://localhost/").map_err(|e| e.to_string())?;
     query.query_pairs_mut().append_pair("filename", &filename);
