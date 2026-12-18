@@ -151,7 +151,7 @@ onMounted(() => {
 });
 
 const columns = computed(() => [
-    ...(props.variant !== 'output' ? [{ label: 'check', width: 40 }] : []),
+    ...(props.variant !== 'output' ? [{ label: 'ck', width: 24 }] : []),
     { label: 'No', width: 24 },
     { label: 'ファイル名', width: filenameWidth.value },
     { label: '説明' },
@@ -208,9 +208,9 @@ const backgroundColumns = computed(() => columns.value
                         @click="column.label === 'ファイル名' && selectFile(index)"
                         @dblclick="column.label === 'ファイル名' && openFile(index)"
                         :title="column.label === '個別情報' ? (isImFile(file.filename) ? undefined : file.individualInfo || undefined) : column.label === '説明' ? descriptionTooltip(file) : column.label === 'ファイル名' ? filenameTooltip(file) : undefined">
-                        <input v-if="column.label === 'check'" :checked="!uncheckedFiles?.has(file.filename)" type="checkbox" class="row-check"
+                        <input v-if="column.label === 'ck'" :checked="!uncheckedFiles?.has(file.filename)" type="checkbox" class="row-check"
                             @change="emit('fileCheckChanged', file.filename, ($event.target as HTMLInputElement).checked)"
-                            :disabled="disabled" :aria-label="`${index + 1}行目 ${file.filename}のcheck`">
+                            :disabled="disabled" :aria-label="`${index + 1}行目 ${file.filename}の書込対象チェック`">
                         <template v-else-if="column.label === 'No'">{{ index + 1 }}</template>
                         <template v-else-if="column.label === 'ファイル名'">
                             <span v-if="variant !== 'output'" class="file-with-icon">

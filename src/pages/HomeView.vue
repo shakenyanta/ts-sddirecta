@@ -1322,7 +1322,7 @@ async function onSdWrite(drive: string) {
     void appendMessage('「SD書込」ボタン押下');
 	const selectedFiles = checkedWriteFiles.value.map(file => file.filename);
 	const skippedFiles = writeFiles.value.filter(file => uncheckedFiles.value.has(file.filename)).map(file => file.filename);
-	if (!selectedFiles.length) { await appendMessage('書込対象が選択されていません。check列にチェックを入れてください'); return; }
+	if (!selectedFiles.length) { await appendMessage('書込対象が選択されていません。ck列にチェックを入れてください'); return; }
 	if (!progressUnlisten) { await appendMessage('進捗通知を受信できません。アプリを再起動してください'); return; }
     restoringSession = false;
     operationKind.value = 'write';
