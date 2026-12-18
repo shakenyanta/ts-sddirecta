@@ -80,10 +80,51 @@ test('folder filters persist, reject unknown values and preserve older settings'
   }
   const folder = bindings.fixedHistoryPathRules[0].folder;
   const settings = { version: 1, rules: [legacy], fixedPlacements: { [folder]: 'tab' } };
-  assert.deepEqual(bindings.parseHistoryPathSettings(JSON.stringify(settings)), { rules: [legacy], fixedPlacements: { [folder]: 'tab' } });
+  assert.deepEqual(bindings.parseHistoryPathSettings(JSON.stringify(settings)), { rules: [legacy], fixedPlacements: { [folder]: 'tab' }, fixedColors: {}, fixedFolders: {} });
   for (const fixedPlacements of [null, [], 'tab', { [folder]: 'invalid' }, { unknown: 'menu' }]) {
     assert.throws(() => bindings.parseHistoryPathSettings(JSON.stringify({ ...settings, fixedPlacements })), /配置場所/);
   }
+});
+
+test('fixed colors restore all presets and none, preserve old settings and reject invalid overrides', () => {
+  const { fixedHistoryPathRules: fixed, parseHistoryPathSettings: restore, historyPathColors: colors } = bindings;
+  const legacy = { version: 1, rules: defaults, fixedPlacements: { [fixed[0].folder]: 'tab' } };
+  assert.deepEqual(restore(JSON.stringify(legacy)).fixedColors, {});
+  for (const color of ['none', ...colors.map(preset => preset.id)]) {
+    const fixedColors = Object.fromEntries(fixed.map(rule => [rule.folder, color]));
+    const restored = restore(JSON.stringify({ ...legacy, fixedColors }));
+    assert.deepEqual(restored, { rules: defaults, fixedPlacements: legacy.fixedPlacements, fixedColors, fixedFolders: {} });
+    const rules = fixed.map(rule => ({ ...rule, color: restored.fixedColors[rule.folder] }));
+    for (const rule of rules) {
+      assert.deepEqual(bindings.historyPathsColorStyle([rule.folder + '\\file.hex'], rules), bindings.historyPathColorStyle(color));
+      assert.deepEqual(display(rule.folder, rules), { label: rule.label, path: '.' });
+    }
+  }
+  for (const fixedColors of [null, [], 'blue', { unknown: 'blue' },
+    ...['invalid', '', null, 1, {}, []].map(color => ({ [fixed[0].folder]: color }))]) {
+    assert.throws(() => restore(JSON.stringify({ ...legacy, fixedColors })), /配色/);
+  }
+});
+
+test('fixed folders persist independently of colors and placements and validate paths and duplicates', () => {
+  const { fixedHistoryPathRules: fixed, parseHistoryPathSettings: restore } = bindings;
+  const folder = fixed[0].folder;
+  const settings = { version: 1, rules: [], fixedFolders: { [folder]: 'C:/new-work/' },
+    fixedColors: { [folder]: 'none' }, fixedPlacements: { [folder]: 'tab' } };
+  const restored = restore(JSON.stringify(settings));
+  assert.deepEqual(restored, { rules: [], fixedColors: settings.fixedColors, fixedPlacements: settings.fixedPlacements,
+    fixedFolders: { [folder]: 'C:\\new-work' } });
+  const rules = fixed.map(rule => ({ ...rule, folder: restored.fixedFolders[rule.folder] ?? rule.folder }));
+  assert.deepEqual(display('C:\\new-work\\file.hex', rules), { label: fixed[0].label, path: 'file.hex' });
+  assert.deepEqual(display(folder, rules), { label: '', path: folder });
+  assert.deepEqual(bindings.editableHistoryPathRules([{ label: '旧パス', folder }], rules), [{ label: '旧パス', folder }]);
+  assert.deepEqual(restore(JSON.stringify({ version: 1, rules: [] })).fixedFolders, {});
+  for (const fixedFolders of [null, [], 'C:\\work', { unknown: 'C:\\work' },
+    ...['', 'relative', 'C:\\work\\..\\other', null, 1, fixed[1].folder].map(value => ({ [folder]: value }))]) {
+    assert.throws(() => restore(JSON.stringify({ ...settings, fixedFolders })));
+  }
+  assert.throws(() => restore(JSON.stringify({ ...settings, rules: [{ label: fixed[0].label, folder: 'D:\\other' }] })), /重複/);
+  assert.throws(() => validate([...rules, { label: '重複', folder: 'c:/NEW-work/' }]), /重複/);
 });
 
 test('row colors use the deepest rule and avoid coloring mixed or unrelated entries', () => {

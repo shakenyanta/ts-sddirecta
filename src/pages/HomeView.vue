@@ -12,7 +12,7 @@ import { features, initializeEdition, initializeReportManagement } from '../edit
 import { folderPathAt, splitFolderPath } from '../utils/executablePath';
 import { folderTreeStorageKey, parseFolderTreeState, type FolderTreeState } from '../utils/folderTreeState';
 import { dropHistoryStorageKey, parseDropHistoryState, type DropHistoryEntry, type DropHistoryState } from '../utils/dropHistoryState';
-import { defaultHistoryPathRules, fixedHistoryPathRules, editableHistoryPathRules, historyPathRulesStorageKey, parseHistoryPathSettings, validateHistoryPathRules, historyDisplayPath, historyPathColors, historyPathColorStyle, historyPathsColorStyle, type HistoryPathRule, type HistoryPathPlacement } from '../utils/historyPath';
+import { defaultHistoryPathRules, fixedHistoryPathRules, editableHistoryPathRules, historyPathRulesStorageKey, parseHistoryPathSettings, validateHistoryPathRules, historyDisplayPath, historyPathColors, historyPathColorStyle, historyPathsColorStyle, type HistoryPathRule, type HistoryPathPlacement, type HistoryPathColor } from '../utils/historyPath';
 import { createLogScroller } from '../utils/logScroll';
 import { reportWebviewReady } from '../utils/webviewRecovery';
 import { resolveSourceAccess } from '../utils/sourceAccess';
@@ -65,7 +65,11 @@ function restoreOptionTab() {
 const dropHistory = ref<DropHistoryEntry[]>([]);
 const customHistoryPathRules = ref<HistoryPathRule[]>(defaultHistoryPathRules.map(rule => ({ ...rule })));
 const fixedHistoryPathPlacements = ref<Record<string, HistoryPathPlacement>>({});
+const fixedHistoryPathColors = ref<Record<string, HistoryPathColor>>({});
+const fixedHistoryPathFolders = ref<Record<string, string>>({});
 const configuredFixedHistoryPathRules = computed(() => fixedHistoryPathRules.map(rule => ({ ...rule,
+	folder: fixedHistoryPathFolders.value[rule.folder] ?? rule.folder,
+	...(fixedHistoryPathColors.value[rule.folder] ? { color: fixedHistoryPathColors.value[rule.folder] } : {}),
 	...(fixedHistoryPathPlacements.value[rule.folder] ? { placement: fixedHistoryPathPlacements.value[rule.folder] } : {}) })));
 const historyPathRules = computed(() => [...configuredFixedHistoryPathRules.value, ...customHistoryPathRules.value]);
 const historyPathDraft = ref<HistoryPathRule[]>([]);
@@ -74,7 +78,6 @@ const historyPathEditorRows = computed(() => [...fixedHistoryPathDraft.value, ..
 const historyPathDialog = ref<HTMLDialogElement | null>(null);
 const historyPathError = ref('');
 const historySettingsMenu = ref<HTMLDetailsElement | null>(null);
-const historyHelpDialog = ref<HTMLDialogElement | null>(null);
 const defaultLogFolder = String.raw`\\130.2.1.173\disk\保存ファイル\ソフト開発資料\ツール\ts-sddirecta`;
 const logFolderStorageKey = 'sddirecta-log-folder-v1';
 const logFolder = ref(defaultLogFolder);
@@ -180,15 +183,24 @@ function saveHistoryPathRules() {
 	if (disposed || closing.value || !historyPathDialog.value?.open) return;
 	try {
 		const draft = validateHistoryPathRules(historyPathDraft.value.filter(rule => rule.label.trim() || rule.folder.trim()), fixedHistoryPathRules.length);
-		const rules = validateHistoryPathRules([...fixedHistoryPathRules, ...editableHistoryPathRules(draft)]).slice(fixedHistoryPathRules.length);
+		const fixedRules = validateHistoryPathRules(fixedHistoryPathDraft.value);
+		const rules = validateHistoryPathRules([...fixedRules, ...draft]).slice(fixedHistoryPathRules.length);
 		const placements: Record<string, HistoryPathPlacement> = {};
-		for (const [index, rule] of validateHistoryPathRules(fixedHistoryPathDraft.value).entries()) {
+		const colors: Record<string, HistoryPathColor> = {};
+		const folders: Record<string, string> = {};
+		for (const [index, rule] of fixedRules.entries()) {
+			if (rule.folder !== fixedHistoryPathRules[index].folder) folders[fixedHistoryPathRules[index].folder] = rule.folder;
 			if (rule.placement === 'tab') placements[fixedHistoryPathRules[index].folder] = rule.placement;
+			if (rule.color !== undefined && rule.color !== fixedHistoryPathRules[index].color) colors[fixedHistoryPathRules[index].folder] = rule.color;
 		}
 		localStorage.setItem(historyPathRulesStorageKey, JSON.stringify({ version: 1, rules,
-			...(Object.keys(placements).length ? { fixedPlacements: placements } : {}) }));
+			...(Object.keys(placements).length ? { fixedPlacements: placements } : {}),
+			...(Object.keys(colors).length ? { fixedColors: colors } : {}),
+			...(Object.keys(folders).length ? { fixedFolders: folders } : {}) }));
 		customHistoryPathRules.value = rules;
 		fixedHistoryPathPlacements.value = placements;
+		fixedHistoryPathColors.value = colors;
+		fixedHistoryPathFolders.value = folders;
 		cancelHistoryPathRules();
 	} catch (error) {
 		historyPathError.value = `省略設定を保存できませんでした: ${String(error)}`;
@@ -200,8 +212,11 @@ function restoreHistoryPathRules() {
 		const raw = localStorage.getItem(historyPathRulesStorageKey);
 		if (raw !== null) {
 			const settings = parseHistoryPathSettings(raw);
-			customHistoryPathRules.value = editableHistoryPathRules(settings.rules);
+			const fixedRules = fixedHistoryPathRules.map(rule => ({ ...rule, folder: settings.fixedFolders[rule.folder] ?? rule.folder }));
+			customHistoryPathRules.value = editableHistoryPathRules(settings.rules, fixedRules);
 			fixedHistoryPathPlacements.value = settings.fixedPlacements;
+			fixedHistoryPathColors.value = settings.fixedColors;
+			fixedHistoryPathFolders.value = settings.fixedFolders;
 		}
 	} catch (error) {
 		historyPathError.value = `省略設定を復元できないため初期設定を使用します: ${String(error)}`;
@@ -1915,7 +1930,6 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 					<div class="history-settings-menu">
 						<button type="button" :disabled="closing" @click="closeHistorySettingsMenu(); editHistoryPathRules()">パスの省略設定…</button>
 						<button type="button" :disabled="closing" @click="closeHistorySettingsMenu(); editLogFolder()">ログフォルダ設定…</button>
-						<button type="button" @click="closeHistorySettingsMenu(); historyHelpDialog?.showModal()">操作方法</button>
 						<button type="button" class="history-settings-clear" :disabled="closing || !historyGroups[1].entries.length" @click="closeHistorySettingsMenu(); requestHistoryClear()">履歴をクリア…</button>
 					</div>
 				</details>
@@ -2010,12 +2024,6 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 			</div>
 		</form>
 	</dialog>
-	<dialog v-if="features.optionPanel" ref="historyHelpDialog" class="history-clear-dialog" aria-labelledby="history-help-title">
-		<h2 id="history-help-title">履歴の操作方法</h2>
-		<p>パスをダブルクリック、または選択してEnterで再読込します。</p>
-		<p>☆でお気に入りに登録し、★で解除します。パスの横のコピーアイコンでフルパスをコピーできます。</p>
-		<div class="history-clear-actions"><button type="button" @click="historyHelpDialog?.close()">閉じる</button></div>
-	</dialog>
 	<dialog v-if="features.optionPanel" ref="historyPathDialog" class="history-clear-dialog history-path-dialog" aria-labelledby="history-path-title"
 		@cancel.prevent="cancelHistoryPathRules">
 		<form @submit.prevent="saveHistoryPathRules">
@@ -2023,17 +2031,17 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 			<p>登録フォルダーとその配下を「[表示名] 相対パス」で表示します。複数に一致すると、最も深いフォルダーを優先します。</p>
 			<div class="history-rule-list">
 				<table class="history-rule-table" aria-label="パスの省略設定一覧">
-					<colgroup><col class="history-rule-number-column"><col class="history-rule-label-column"><col class="history-rule-placement-column"><col><col class="history-rule-color-column"><col class="history-rule-delete-column"></colgroup>
-					<thead><tr><th scope="col">No</th><th scope="col">表示名</th><th scope="col">配置場所</th><th scope="col">省略するフォルダー</th><th scope="col">色</th><th scope="col">削除</th></tr></thead>
+					<colgroup><col class="history-rule-number-column"><col class="history-rule-label-column"><col><col class="history-rule-placement-column"><col class="history-rule-color-column"><col class="history-rule-delete-column"></colgroup>
+					<thead><tr><th scope="col">No</th><th scope="col">表示名</th><th scope="col">省略するフォルダー</th><th scope="col">配置場所</th><th scope="col">色</th><th scope="col">削除</th></tr></thead>
 					<tbody>
 				<tr v-for="(rule, index) in historyPathEditorRows" :key="index" class="history-rule-editor">
 					<td class="history-rule-number">{{ index + 1 }}</td>
 					<td><input v-model="rule.label" type="text" :style="historyPathColorStyle(rule.color)" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の表示名`" placeholder="共有"></td>
+					<td><input v-model="rule.folder" type="text" :disabled="closing" :aria-label="`${index + 1}行目の省略するフォルダー`" placeholder="C:\作業"></td>
 					<td><select :value="rule.placement ?? 'menu'" :disabled="closing" :aria-label="`${index + 1}行目の配置場所`" @change="rule.placement = ($event.target as HTMLSelectElement).value as HistoryPathRule['placement']">
 						<option value="menu">メニュー</option><option value="tab">タブ</option>
 					</select></td>
-					<td><input v-model="rule.folder" type="text" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の省略するフォルダー`" placeholder="C:\作業"></td>
-					<td><select :value="rule.color ?? 'blue'" :style="historyPathColorStyle(rule.color)" :disabled="closing || index < fixedHistoryPathRules.length" :aria-label="`${index + 1}行目の色`" @change="rule.color = ($event.target as HTMLSelectElement).value as HistoryPathRule['color']">
+					<td><select :value="rule.color ?? 'blue'" :style="historyPathColorStyle(rule.color)" :disabled="closing" :aria-label="`${index + 1}行目の色`" @change="rule.color = ($event.target as HTMLSelectElement).value as HistoryPathRule['color']">
 						<option value="none" style="color: CanvasText; background-color: Canvas">なし</option>
 						<option v-for="(preset, colorIndex) in historyPathColors" :key="preset.id" :value="preset.id" :style="historyPathColorStyle(preset.id)">{{ colorIndex + 1 }}：{{ preset.label }}</option>
 					</select></td>

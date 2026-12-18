@@ -16,7 +16,7 @@ export const historyPathColors = [
 	{ id: 'yellow-inverse', label: '黄・白文字', color: '#ffffff', backgroundColor: '#635014' },
 	{ id: 'gray-inverse', label: '灰・白文字', color: '#ffffff', backgroundColor: '#374151' },
 ] as const;
-type HistoryPathColor = typeof historyPathColors[number]['id'] | 'none';
+export type HistoryPathColor = typeof historyPathColors[number]['id'] | 'none';
 export type HistoryPathPlacement = 'menu' | 'tab';
 export interface HistoryPathRule { label: string; folder: string; color?: HistoryPathColor; filter?: 'ts' | 'none'; placement?: HistoryPathPlacement }
 
@@ -43,9 +43,9 @@ function normalizedFolder(path: string): string {
 	return path.replace(/\//g, '\\').replace(/\\+$/, '');
 }
 
-/** Fixed folders always use the application definition, including for older saved settings. */
-export function editableHistoryPathRules(rules: readonly HistoryPathRule[]): HistoryPathRule[] {
-	const fixedFolders = new Set(fixedHistoryPathRules.map(rule => normalizedFolder(rule.folder).toLowerCase()));
+/** Remove duplicate fixed folders from older saved user rules. */
+export function editableHistoryPathRules(rules: readonly HistoryPathRule[], fixedRules: readonly HistoryPathRule[] = fixedHistoryPathRules): HistoryPathRule[] {
+	const fixedFolders = new Set(fixedRules.map(rule => normalizedFolder(rule.folder).toLowerCase()));
 	return rules.filter(rule => !fixedFolders.has(normalizedFolder(rule.folder).toLowerCase()));
 }
 
@@ -79,7 +79,7 @@ export function parseHistoryPathRules(raw: string): HistoryPathRule[] {
 	return parseHistoryPathSettings(raw).rules;
 }
 
-export function parseHistoryPathSettings(raw: string): { rules: HistoryPathRule[]; fixedPlacements: Record<string, HistoryPathPlacement> } {
+export function parseHistoryPathSettings(raw: string): { rules: HistoryPathRule[]; fixedPlacements: Record<string, HistoryPathPlacement>; fixedColors: Record<string, HistoryPathColor>; fixedFolders: Record<string, string> } {
 	const state = JSON.parse(raw);
 	if (!state || state.version !== 1) throw Error('省略設定のバージョンが不正です。');
 	const rules = validateHistoryPathRules(state.rules);
@@ -91,7 +91,26 @@ export function parseHistoryPathSettings(raw: string): { rules: HistoryPathRule[
 			fixedPlacements[folder] = placement;
 		}
 	}
-	return { rules, fixedPlacements };
+	const fixedColors: Record<string, HistoryPathColor> = {};
+	if (state.fixedColors !== undefined) {
+		if (!state.fixedColors || typeof state.fixedColors !== 'object' || Array.isArray(state.fixedColors)) throw Error('固定設定の配色が不正です。');
+		for (const [folder, color] of Object.entries(state.fixedColors)) {
+			if (!fixedHistoryPathRules.some(rule => rule.folder === folder) || (color !== 'none' && !historyPathColors.some(preset => preset.id === color))) throw Error('固定設定の配色が不正です。');
+			fixedColors[folder] = color as HistoryPathColor;
+		}
+	}
+	const fixedFolders: Record<string, string> = {};
+	if (state.fixedFolders !== undefined) {
+		if (!state.fixedFolders || typeof state.fixedFolders !== 'object' || Array.isArray(state.fixedFolders)) throw Error('固定設定のフォルダーが不正です。');
+		for (const [folder, value] of Object.entries(state.fixedFolders)) {
+			const definition = fixedHistoryPathRules.find(rule => rule.folder === folder);
+			if (!definition || typeof value !== 'string') throw Error('固定設定のフォルダーが不正です。');
+			fixedFolders[folder] = validateHistoryPathRules([{ ...definition, folder: value }])[0].folder;
+		}
+	}
+	const fixedRules = fixedHistoryPathRules.map(rule => ({ ...rule, folder: fixedFolders[rule.folder] ?? rule.folder }));
+	validateHistoryPathRules([...fixedRules, ...editableHistoryPathRules(rules, fixedRules)]);
+	return { rules, fixedPlacements, fixedColors, fixedFolders };
 }
 
 /** Match whole directories and prefer the deepest rule, independent of list order. */
