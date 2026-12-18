@@ -354,12 +354,12 @@ test('sale options show zero-suppressed fares and payment details for every stop
   assert.deepEqual(ui.recordLabels.value, []);
   await mount();
   assert.deepEqual(ui.recordLabels.value, [
-    '0001 10110円 01 現収', '0002 0円 6F 交通系IC（スイカ・パスモ）決済', '0003 12345678円 02 未収／チケット', '0004 1円 FE 未定義',
+    '1 (10110) 01 現収', '2 (0) 6F 交通系IC（スイカ・パスモ）決済', '3 (12345678) 02 未収／チケット', '4 (1) FE 未定義',
   ]);
   ui.changeRecord(1);
   ui.changeStop(1);
   const payment = ui.rows.value.find(row => row.format === 'payment');
-  assert.equal(ui.recordLabels.value[1], `0002 0円 ${payment.content} ${payment.detail}`);
+  assert.equal(ui.recordLabels.value[1], `2 (0) ${payment.content} ${payment.detail}`);
   assert.equal(ui.rows.value.find(row => row.name === '料金').content, '00000000');
   assert.equal(ui.selectedRecordIndex.value, 1);
 });

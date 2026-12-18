@@ -34,7 +34,7 @@ const recordLabels = computed(() => report.value.records.map((entry, index) => {
     const entryRows = dailyReportRows(bytes.value, entry);
     const fare = entryRows.find(row => row.name === '料金')!.content.replace(/^0+(?=.)/, '');
     const payment = entryRows.find(row => row.format === 'payment')!;
-    return `${String(index + 1).padStart(4, '0')} ${fare}円 ${payment.content} ${payment.detail}`;
+    return `${index + 1} (${fare}) ${payment.content} ${payment.detail}`;
 }));
 const previousRows = shallowRef<DailyReportRow[]>([]);
 const selectedRecordIndex = computed({
