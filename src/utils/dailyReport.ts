@@ -1,4 +1,4 @@
-export interface DailyReportField { name: string; size: number; format?: 'datetime' | 'payment' | 'longitude' | 'latitude' }
+export interface DailyReportField { name: string; size: number; format?: 'datetime' | 'payment' | 'longitude' | 'latitude' | 'passengers' | 'currency' }
 export interface DailyReportRecord { offset: number; length: number; stopCount: number }
 export interface DailyReportResult {
     records: DailyReportRecord[];
@@ -16,30 +16,30 @@ export const dailyReportFields: readonly DailyReportField[] = [
     { name: '降車:経度', size: 4, format: 'longitude' },
     { name: '降車:緯度', size: 3, format: 'latitude' },
     { name: '降車:日時(日月年時分)', size: 5, format: 'datetime' },
-    { name: '人数', size: 1 },
-    { name: '料金', size: 4 },
-    { name: 'メータ外料金', size: 3 },
-    { name: '現金', size: 3 },
+    { name: '人数', size: 1, format: 'passengers' },
+    { name: '料金', size: 4, format: 'currency' },
+    { name: 'メータ外料金', size: 3, format: 'currency' },
+    { name: '現金', size: 3, format: 'currency' },
     { name: '■支払区分', size: 1, format: 'payment' },
     { name: 'その他1', size: 3 },
     { name: 'その他2', size: 3 },
-    { name: 'メーター料金', size: 4 },
+    { name: 'メーター料金', size: 4, format: 'currency' },
     { name: '営業回数', size: 2 },
-    { name: '事前確定金額,DeNA貸切,DeNA定額(立替,ETC料金は除く)', size: 4 },
-    { name: 'タブレット障害者割引金額(事前確定)', size: 4 },
-    { name: 'ETC料金', size: 3 },
-    { name: '割引額(障割,高割,幼割,他割)', size: 3 },
-    { name: '遠距離割引額', size: 3 },
-    { name: '固定料金(迎車,早朝,ワゴン,予約)', size: 3 },
-    { name: 'チケット金額', size: 3 },
+    { name: '事前確定金額,DeNA貸切,DeNA定額(立替,ETC料金は除く)', size: 4, format: 'currency' },
+    { name: 'タブレット障害者割引金額(事前確定)', size: 4, format: 'currency' },
+    { name: 'ETC料金', size: 3, format: 'currency' },
+    { name: '割引額(障割,高割,幼割,他割)', size: 3, format: 'currency' },
+    { name: '遠距離割引額', size: 3, format: 'currency' },
+    { name: '固定料金(迎車,早朝,ワゴン,予約)', size: 3, format: 'currency' },
+    { name: 'チケット金額', size: 3, format: 'currency' },
     { name: 'ネット決済種別名称', size: 14 },
     { name: 'ネット決済結果', size: 1 },
-    { name: 'DeNA割引額', size: 3 },
-    { name: 'モバクリ', size: 3 },
+    { name: 'DeNA割引額', size: 3, format: 'currency' },
+    { name: 'モバクリ', size: 3, format: 'currency' },
     { name: 'その他1', size: 3 },
     { name: 'その他2', size: 3 },
     { name: 'その他3', size: 3 },
-    { name: 'アプリ手配料金', size: 3 },
+    { name: 'アプリ手配料金', size: 3, format: 'currency' },
     { name: '跳ね上がり回数', size: 1 },
     { name: '割引カード番号(8桁)桁数に満たない場合は頭スペース', size: 4 },
     { name: '割引カード割引額(円)', size: 3 },
@@ -140,6 +140,8 @@ function formatDetail(field: DailyReportField, content: string): string {
         case 'payment': return paymentTypeDictionary[content] ?? '未定義';
         case 'longitude': return formatCoordinate(content, true);
         case 'latitude': return formatCoordinate(content, false);
+        case 'passengers': return /^\d{2}$/.test(content) ? `男${content[0]}女${content[1]}` : '人数不正';
+        case 'currency': return /^\d+$/.test(content) ? `${Number(content).toLocaleString('ja-JP')}円` : '金額不正';
         default: return '';
     }
 }

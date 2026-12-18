@@ -75,6 +75,62 @@ test('stop switching changes only the three alighting rows and keeps the rest al
   }
 });
 
+test('passenger details show male and female counts with all stop counts', () => {
+  for (const stops of [0, 1, 2, 3]) {
+    for (const [raw, expected] of [
+      ['00', '男0女0'], ['23', '男2女3'], ['10', '男1女0'],
+      ['09', '男0女9'], ['99', '男9女9'], ['AF', '人数不正'],
+    ]) {
+      const entry = record(stops);
+      entry[1 + (2 + stops) * 12] = parseInt(raw, 16);
+      const bytes = file([entry]);
+      const original = bytes.slice();
+      const parsed = parseDailyReport(bytes);
+      for (let selected = 0; selected <= stops; selected++) {
+        const row = dailyReportRows(bytes, parsed.records[0], selected).find(row => row.name === '人数');
+        assert.equal(row.content, raw);
+        assert.equal(row.detail, expected);
+      }
+      assert.deepEqual(bytes, original);
+    }
+  }
+});
+
+test('currency details format only the requested fields and preserve raw contents across stops', () => {
+  const indices = [8, 9, 10, 14, 16, 17, 18, 19, 20, 21, 22, 25, 26, 30];
+  assert.deepEqual(report.dailyReportFields.flatMap((field, i) => field.format === 'currency' ? [i] : []), indices);
+  for (const stops of [0, 1, 2, 3]) {
+    for (const [digits, expected] of [
+      ['000000', '0円'], ['000001', '1円'], ['000999', '999円'],
+      ['001000', '1,000円'], ['002700', '2,700円'], ['999999', '999,999円'],
+      ['00000A', '金額不正'],
+    ]) {
+      const entry = record(stops);
+      const contents = new Map();
+      for (const index of indices) {
+        const field = report.dailyReportFields[index];
+        const raw = digits.padStart(field.size * 2, '0');
+        const offset = report.dailyReportFields.slice(0, index).reduce((sum, item) => sum + item.size, 0)
+          + stops * report.dailyReportStopLength;
+        entry.set(Buffer.from(raw, 'hex'), offset);
+        contents.set(index, raw);
+      }
+      const bytes = file([entry]);
+      const original = bytes.slice();
+      const parsed = parseDailyReport(bytes);
+      for (let selected = 0; selected <= stops; selected++) {
+        const rows = dailyReportRows(bytes, parsed.records[0], selected);
+        for (const index of indices) {
+          assert.equal(rows[index].content, contents.get(index));
+          assert.equal(rows[index].detail, expected, rows[index].name);
+        }
+        assert.ok(rows.filter(row => !row.format).every(row => row.detail === ''));
+      }
+      assert.deepEqual(bytes, original);
+    }
+  }
+});
+
 test('coordinate details decode boarding, alighting and stops without changing raw contents', () => {
   for (const status of ['1', '0']) {
     const entry = record(3);
@@ -230,6 +286,9 @@ test('report grid keeps five columns and sequential numbers across stop changes'
     rows.forEach((row, index) => {
       assert.equal((row.match(/<td\b/g) || []).length, 5);
       if (index === 3 || index === 6) assert.match(row, /2026年11月17日 08時0\d分<\/td>$/);
+      else if (index === 7) assert.match(row, /男0女2<\/td>$/);
+      else if (index === 8) assert.match(row, /1,234円<\/td>$/);
+      else if (report.dailyReportFields[index].format === 'currency') assert.match(row, /0円<\/td>$/);
       else if (index === 11) assert.match(row, /カード決済<\/td>$/);
       else if ([1, 2, 4, 5].includes(index)) assert.match(row, /度\d{2}分\d{2}秒(?:\(未測位\))?<\/td>$/);
       else assert.match(row, /<td class=""><\/td>$/);
@@ -383,7 +442,8 @@ test('selecting the 99th sale compares against the first sale and stays synchron
   const html = await renderToString(vue.createSSRApp(Grid, {
     rows: ui.rows.value, previousRows: ui.previousRows.value, stopIndex: 0, stopCount: 1,
   }));
-  assert.equal((html.match(/class="changed-cell"/g) || []).length, 3);
+  assert.equal((html.match(/class="changed-cell"/g) || []).length, 4);
+  assert.ok(html.includes('変更前：男0女2\n現在：男0女7'));
   assert.ok(html.includes('変更前：カード決済\n現在：現収'));
   const selected = ui.rows.value;
   ui.selectedRecordIndex.value = 98;
