@@ -158,12 +158,34 @@ pub fn validate_entries(entries: &[Entry], capacity: u64) -> Result<u64, String>
     Ok(total)
 }
 
-pub fn prepare(source: &str, drive: &str, run_id: &str) -> Result<Plan, String> {
+fn select_write_areas(
+    areas: Vec<(String, String, u64, u64)>,
+    matched: &[String],
+    selected_files: &[String],
+) -> Result<Vec<(String, String, u64, u64)>, String> {
+    if selected_files.is_empty() {
+        return Err("書込対象が選択されていません".into());
+    }
+    let selected: std::collections::HashSet<_> = selected_files.iter().collect();
+    for filename in &selected {
+        if !matched.contains(filename)
+            || !areas.iter().any(|(flag, name, _, _)| all_area_target(flag) && name == *filename)
+        {
+            return Err(format!("{filename}: 選択された書込対象が見つかりません。表示を更新して再選択してください"));
+        }
+    }
+    Ok(areas.into_iter().filter(|(_, name, _, _)| selected.contains(name)).collect())
+}
+
+pub fn prepare(source: &str, drive: &str, run_id: &str, selected_files: &[String]) -> Result<Plan, String> {
     crate::diagnostics::step(
         format!("prepare run_id={run_id} source={source} drive={drive}"),
         || {
             if run_id.is_empty() || run_id.len() > 100 {
                 return Err("実行IDが不正です".into());
+            }
+            if selected_files.is_empty() {
+                return Err("書込対象が選択されていません".into());
             }
             // Query only the selected target, not every drive on the computer.
             let (disk, capacity) = crate::windows_api::removable_target(drive)?;
@@ -173,6 +195,7 @@ pub fn prepare(source: &str, drive: &str, run_id: &str) -> Result<Plan, String> 
                 areas.iter().map(|a| a.1.clone()).collect(),
             )
             .map_err(|e| e.to_string())?;
+            let areas = select_write_areas(areas, &matched, selected_files)?;
             let directory = if from_input {
                 Path::new(source).join("input")
             } else {
@@ -188,10 +211,7 @@ pub fn prepare(source: &str, drive: &str, run_id: &str) -> Result<Plan, String> 
                 return Err("書込元ファイルは書込先SD以外のフォルダーへ置いてください".into());
             }
             let mut entries = Vec::new();
-            for (flag, filename, address, size) in areas {
-                if !all_area_target(&flag) || !matched.contains(&filename) {
-                    continue;
-                }
+            for (_, filename, address, size) in areas {
                 let path = directory.join(&filename);
                 let file = source_file(&path)?;
                 let (file_size, modified) = stamp(&file)?;
@@ -669,6 +689,18 @@ mod tests {
             assert!(all_area_target(flag));
         }
         assert!(!all_area_target("E"));
+    }
+
+    #[test]
+    fn selected_files_limit_write_areas_and_reject_stale_selection() {
+        let areas = parse_areas("A,a,0,1FF\nR,b,200,3FF\nW,c,400,5FF").unwrap();
+        let matched = vec!["a".into(), "b".into(), "c".into()];
+        let selected = select_write_areas(areas.clone(), &matched, &["b".into(), "b".into()]).unwrap();
+        assert_eq!(selected, vec![areas[1].clone()]);
+        assert_eq!(select_write_areas(areas.clone(), &matched, &matched).unwrap(), areas);
+        assert!(select_write_areas(areas.clone(), &matched, &[]).is_err());
+        assert!(select_write_areas(areas.clone(), &matched, &["unknown".into()]).is_err());
+        assert!(select_write_areas(areas, &["a".into()], &["b".into()]).is_err());
     }
 
     // Fault injection for the verification audit. This never accesses a real SD.

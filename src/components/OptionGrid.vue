@@ -12,8 +12,8 @@ interface GridFile {
     icon?: string;
 }
 const props = defineProps<{ files: GridFile[]; otherFiles?: GridFile[]; otherFilesLoading?: boolean; otherFilesError?: string;
-    directory: string; disabled?: boolean; variant?: 'files' | 'output' }>();
-const emit = defineEmits<{ openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; splitFiveMFile: [filename: string]; analyzeDailyReport: [filename: string]; mainUpdateSaved: [directory: string, message: string] }>();
+    directory: string; disabled?: boolean; variant?: 'files' | 'output'; uncheckedFiles?: ReadonlySet<string> }>();
+const emit = defineEmits<{ fileCheckChanged: [filename: string, checked: boolean]; openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; splitFiveMFile: [filename: string]; analyzeDailyReport: [filename: string]; mainUpdateSaved: [directory: string, message: string] }>();
 const mainUpdateEditor = ref<InstanceType<typeof MainUpdateEditor> | null>(null);
 function canEditMainUpdate(file: GridFile, column: string) {
     const value = column === '車種' ? file.carType : column === '条件' ? file.condition : column === '更新Ver' ? file.updateVer : undefined;
@@ -151,6 +151,7 @@ onMounted(() => {
 });
 
 const columns = computed(() => [
+    ...(props.variant !== 'output' ? [{ label: 'check', width: 40 }] : []),
     { label: 'No', width: 24 },
     { label: 'ファイル名', width: filenameWidth.value },
     { label: '説明' },
@@ -180,7 +181,7 @@ const backgroundColumns = computed(() => columns.value
     <div ref="grid" class="option-grid" :class="{ resizing }">
         <div class="grid-scroll" @scroll="hideImPreview">
         <div class="grid-content" :style="contentStyle">
-        <table aria-label="ファイル情報">
+        <table aria-label="ファイル情報" :class="{ 'has-check': variant !== 'output' }">
             <colgroup>
                 <col v-for="column in columns" :key="column.label" :style="{ width: column.width ? `${column.width}px` : undefined }">
             </colgroup>
@@ -207,7 +208,10 @@ const backgroundColumns = computed(() => columns.value
                         @click="column.label === 'ファイル名' && selectFile(index)"
                         @dblclick="column.label === 'ファイル名' && openFile(index)"
                         :title="column.label === '個別情報' ? (isImFile(file.filename) ? undefined : file.individualInfo || undefined) : column.label === '説明' ? descriptionTooltip(file) : column.label === 'ファイル名' ? filenameTooltip(file) : undefined">
-                        <template v-if="column.label === 'No'">{{ index + 1 }}</template>
+                        <input v-if="column.label === 'check'" :checked="!uncheckedFiles?.has(file.filename)" type="checkbox" class="row-check"
+                            @change="emit('fileCheckChanged', file.filename, ($event.target as HTMLInputElement).checked)"
+                            :disabled="disabled" :aria-label="`${index + 1}行目 ${file.filename}のcheck`">
+                        <template v-else-if="column.label === 'No'">{{ index + 1 }}</template>
                         <template v-else-if="column.label === 'ファイル名'">
                             <span v-if="variant !== 'output'" class="file-with-icon">
                                 <img v-if="file.icon" class="file-icon" :src="file.icon" alt="" draggable="false">
@@ -248,6 +252,7 @@ const backgroundColumns = computed(() => columns.value
                 <tr v-else-if="otherFilesError"><td :colspan="columns.length" role="alert">{{ otherFilesError }}</td></tr>
                 <tr v-else-if="!otherFiles.length"><td :colspan="columns.length" role="status">その他のファイルはありません。</td></tr>
                 <tr v-for="(file, index) in otherFiles" :key="file.filename">
+                    <td v-if="variant !== 'output'"></td>
                     <td></td>
                     <td class="filename-cell" :class="{ 'selected-cell': selectedRow === files.length + index }" :title="filenameTooltip(file)"
                         @click="!otherFilesLoading && selectFile(files.length + index)"
@@ -274,7 +279,7 @@ const backgroundColumns = computed(() => columns.value
                         <template v-else>{{ file.description }}</template>
                     </td>
                     <td :title="file.individualInfo || undefined">{{ file.individualInfo }}</td>
-                    <td :colspan="columns.length - 4"></td>
+                    <td :colspan="columns.length - (variant !== 'output' ? 5 : 4)"></td>
                 </tr>
             </tbody>
         </table>
@@ -299,6 +304,9 @@ const backgroundColumns = computed(() => columns.value
 <style scoped src="../styles/fileGrid.css"></style>
 
 <style scoped>
+.row-check { width: 13px; height: 13px; margin: 0; vertical-align: middle; accent-color: #2875d9; }
+.has-check tbody td:nth-child(2) { text-align: center; }
+.has-check tbody td:nth-child(3), .has-check tbody td:nth-child(4) { text-align: left; }
 .file-with-icon { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .file-icon { width: 16px; height: 16px; flex-shrink: 0; object-fit: contain; }
 .file-with-icon > span { overflow: hidden; text-overflow: ellipsis; }

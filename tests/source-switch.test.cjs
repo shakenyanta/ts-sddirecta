@@ -87,7 +87,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
       historyPathRules, historyPathDraft, fixedHistoryPathDraft, historyPathDialog, historyPathError, displayHistoryPath, editHistoryPathRules, cancelHistoryPathRules, saveHistoryPathRules, restoreHistoryPathRules, closing,
       selectOptionTab, refreshOutputFiles, outputFiles, outputDirectory, outputError, outputLoading,
       generalFiles, directoryFilesLoading, directoryFilesError, refreshDirectoryFiles,
-      sdDirectDictionary, sdloadingDictionary, sdAddressRange, requiredSdCapacity, matchedFiles, writeFiles, optionFiles, canSdWrite, allFileCount, initializing, messages, pathError,
+      sdDirectDictionary, sdloadingDictionary, sdAddressRange, requiredSdCapacity, matchedFiles, writeFiles, optionFiles, canSdWrite, allFileCount, initializing, messages, pathError, uncheckedFiles, checkedWriteFiles, onFileCheckChanged,
       onSdWrite, onSdRead, onSplitFiveMFile, onSdFfInitialize, onSdFormat, startSdFormat, formatPlan, formatLabel, formatSimpleTest, formatStep, formatLabelValid, writeStage, canSdRead, popupTitle, statusLabel, closeWriteDialog, copyWriteLog, openDiagnosticLog, failureDetails, writeDialogOpen, writeLog, writing, pendingPlan, progress, percent, currentRun, transientNotice, operationStatus, operationDetail };
   `)(...Object.values(bindings));
   // Tests that call handlers without mounting model an already connected, idle view.
@@ -1198,12 +1198,21 @@ test('grid renders escaped descriptions, tooltips and more than 23 matching file
   }));
   const html = await renderToString(createSSRApp(exports.default, { files }));
   assert.deepEqual([...html.matchAll(/<th\b[^>]*>.*?<span>(.*?)<\/span>.*?<\/th>/g)].map(match => match[1]),
-    ['No', 'ファイル名', '説明', '個別情報', '更新No', '更新Ver', '条件', '車種']);
+    ['check', 'No', 'ファイル名', '説明', '個別情報', '更新No', '更新Ver', '条件', '車種']);
+  assert.equal((html.match(/<input\b(?=[^>]*type="checkbox")(?=[^>]*\schecked(?:\s|>|=))[^>]*>/g) || []).length, files.length);
+  const selectionHtml = await renderToString(createSSRApp(exports.default, {
+    directory: '', files: [files[0], files[0], files[1]], uncheckedFiles: new Set([files[0].filename]),
+  }));
+  const checkboxes = [...selectionHtml.matchAll(/<input\b[^>]*type="checkbox"[^>]*>/g)].map(match => match[0]);
+  assert.equal(checkboxes.length, 3);
+  assert.doesNotMatch(checkboxes[0], /\schecked(?:\s|>|=)/);
+  assert.doesNotMatch(checkboxes[1], /\schecked(?:\s|>|=)/);
+  assert.match(checkboxes[2], /\schecked(?:\s|>|=)/);
   const lastRow = html.replace(/<!--[\s\S]*?-->/g, '').match(/<tr>[^]*?<\/tr>/g).at(-1);
   const cells = [...lastRow.matchAll(/<td\b[^>]*>(.*?)<\/td>/g)].map(match => match[1]);
-  assert.equal(cells.length, 8);
-  assert.equal(cells[2], '日本語 &lt;説明&gt;');
-  assert.equal(cells[4], '');
+  assert.equal(cells.length, 9);
+  assert.equal(cells[3], '日本語 &lt;説明&gt;');
+  assert.equal(cells[5], '');
   assert.match(html, /title="260122_00 ABCD"/);
   assert.match(html.replace(/<!--[\s\S]*?-->/g, ''), />260122_00 ABCD<\/td>/);
   assert.match(html.replace(/<!--[\s\S]*?-->/g, ''), />日本語 &lt;説明&gt;<\/td>/);
@@ -1232,8 +1241,9 @@ test('grid renders escaped descriptions, tooltips and more than 23 matching file
       sizeCases.map(([size, csvSize], index) => ({ filename: `size-${index}`, description: '容量', individualInfo: '', size, csvSize })),
     }));
     const sizeRows = sizeHtml.replace(/<!--[\s\S]*?-->/g, '').match(/<tr>[^]*?<\/tr>/g).slice(1);
+    if (variant === 'output') assert.doesNotMatch(sizeHtml, /type="checkbox"|<span>check<\/span>/);
     sizeCases.forEach(([, , expected], index) => {
-      const descriptionCell = [...sizeRows[index].matchAll(/<td\b([^>]*)>.*?<\/td>/g)][2];
+      const descriptionCell = [...sizeRows[index].matchAll(/<td\b([^>]*)>.*?<\/td>/g)][variant === 'output' ? 2 : 3];
       const title = descriptionCell[1].match(/title="([^"]*)"/)?.[1];
       assert.equal(title, expected, `${variant}: size case ${index}`);
     });
@@ -1250,6 +1260,7 @@ test('grid renders escaped descriptions, tooltips and more than 23 matching file
   for (const count of [0, 3, 4]) {
     const compactHtml = await renderToString(createSSRApp(exports.default, { files: files.slice(0, count) }));
     assert.equal((compactHtml.match(/<tr>/g) || []).length, count + 1);
+    assert.equal((compactHtml.match(/<input\b(?=[^>]*type="checkbox")(?=[^>]*\schecked(?:\s|>|=))[^>]*>/g) || []).length, count);
     assert.match(compactHtml, /class="grid-background[^\"]*" aria-hidden="true"/);
   }
 });
@@ -1313,7 +1324,7 @@ test('grid renders update number, version, condition and car type in separate ce
   new Function('require', 'exports', transpile(script.content))(name => name === './MainUpdateEditor.vue' ? { default: { render: () => null } } : name === '../utils/gridColumnResize' ? utility('src/utils/gridColumnResize.ts') : name === '../utils/fileTimestamp' ? utility('src/utils/fileTimestamp.ts') : name === '../utils/sdWrite' ? utility('src/utils/sdWrite.ts') : require(name), exports);
   const html = (await renderToString(createSSRApp(exports.default, { files: [{ filename: 'FILE-BM.003', description: 'パラメータ2', individualInfo: '', updateNo: '02', updateVer: '230112_00', condition: '00', carType: '01' }] }))).replace(/<!--[\s\S]*?-->/g, '');
   const cells = [...html.matchAll(/<td\b[^>]*>(.*?)<\/td>/g)].map(match => match[1]);
-  assert.deepEqual(cells.map(cell => cell.replace(/<[^>]*>/g, '')), ['1', 'FILE-BM.003', 'パラメータ2', '', '02', '230112_00', '00', '01']);
+  assert.deepEqual(cells.map(cell => cell.replace(/<[^>]*>/g, '')), ['', '1', 'FILE-BM.003', 'パラメータ2', '', '02', '230112_00', '00', '01']);
 });
 
 test('CSV preserves every access flag and includes non-A areas in the bounds', () => {
@@ -1678,7 +1689,8 @@ test('merged grid renders other files below TS rows with metadata only in filena
   assert.match(html, /title="notes\.txt\nサイズ: 1KB\n更新日時: 2026\/11\/18 10:30:00"/);
   const rows = html.match(/<tr[^>]*>[^]*?<\/tr>/g);
   const notesRow = rows.find(row => row.includes('notes.txt'));
-  assert.deepEqual([...notesRow.matchAll(/<td\b[^>]*>([^]*?)<\/td>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim()), ['', 'notes.txt', '', '', '']);
+  assert.deepEqual([...notesRow.matchAll(/<td\b[^>]*>([^]*?)<\/td>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim()), ['', '', 'notes.txt', '', '', '']);
+  assert.doesNotMatch(notesRow, /type="checkbox"/);
   const fiveMRow = rows.at(-1);
   assert.match(fiveMRow, /class="five-m-description">5Mファイル<\/span>/);
   assert.match(fiveMRow, /aria-label="5Mファイルを分解"/);
@@ -3141,6 +3153,61 @@ async function until(check) {
   for (let i = 0; i < 30 && !check(); i++) await new Promise(setImmediate);
   assert.ok(check(), 'expected state was not reached');
 }
+
+test('write selection sends only checked filenames, preserves refreshes, and blocks empty selection', async () => {
+  let files = ['FILE-AA.001', 'FILE-AB.001'];
+  let prepared;
+  let runs = 0;
+  const ui = view(backend({
+    read_startup_csv: () => 'A,FILE-AA.001,0,1FF\nR,FILE-AB.001,200,3FF',
+    find_dictionary_files: () => ({ files, from_input: false, input_exists: false,
+      file_updates: { files: { 'FILE-AA.001': [
+        { update_no: '01' }, { update_no: '02' },
+      ] }, warnings: [] } }),
+    prepare_sd_write: args => { prepared = args; return { run_id: args.runId, entries: args.selectedFiles.map(filename => ({ filename, size: 512, file_size: 512 })), total_bytes: 512, drive: args.drive }; },
+    run_sd_write: args => { runs++; return { run_id: args.runId, stage: 'done', total: 1, completed: 1, elapsed_ms: 1 }; },
+    discard_sd_write: () => {},
+  }));
+  await ui.mount();
+  assert.equal(ui.optionFiles.value.length, 3);
+  assert.deepEqual(ui.checkedWriteFiles.value.map(file => file.filename), files);
+  ui.onFileCheckChanged('FILE-AA.001', false);
+  assert.deepEqual(ui.checkedWriteFiles.value.map(file => file.filename), ['FILE-AB.001']);
+  await ui.refreshMatchedFiles();
+  assert.deepEqual(ui.checkedWriteFiles.value.map(file => file.filename), ['FILE-AB.001']);
+  await ui.onSdWrite('E:');
+  assert.deepEqual(prepared.selectedFiles, ['FILE-AB.001']);
+  assert.equal(runs, 1);
+  assert.deepEqual(ui.writeLog.value.slice(0, 2), ['書込対象: 1件 / スキップ: 1件', 'スキップ（未チェック）: FILE-AA.001']);
+  assert.equal(ui.writeLog.value.filter(message => typeof message === 'string' && message.startsWith('スキップ（未チェック）: ')).length, 1);
+  assert.equal(ui.writeLog.value.at(-1), '全件完了 1/1 0.00秒（スキップ1件）');
+  await ui.copyWriteLog();
+  assert.match(ui.copied, /スキップ（未チェック）: FILE-AA\.001/);
+  assert.match(ui.copied, /全件完了 1\/1 0\.00秒（スキップ1件）/);
+  ui.closeWriteDialog();
+  ui.onFileCheckChanged('FILE-AB.001', false);
+  prepared = undefined;
+  await ui.onSdWrite('E:');
+  assert.equal(prepared, undefined);
+  assert.equal(runs, 1);
+  assert.equal(ui.writeDialogOpen.value, false);
+  assert.ok(panelContents(ui).some(message => typeof message === 'string' && message.includes('書込対象が選択されていません')));
+  ui.writing.value = true;
+  ui.onFileCheckChanged('FILE-AA.001', true);
+  assert.equal(ui.checkedWriteFiles.value.length, 0);
+  ui.writing.value = false;
+  files = ['FILE-AA.001'];
+  await ui.refreshMatchedFiles();
+  assert.deepEqual(ui.checkedWriteFiles.value.map(file => file.filename), files);
+  ui.onFileCheckChanged('FILE-AA.001', false);
+  await ui.initializeSource(['C:\\other']);
+  assert.deepEqual(ui.checkedWriteFiles.value.map(file => file.filename), files);
+  await ui.onSdWrite('E:');
+  assert.equal(ui.writeLog.value[0], '書込対象: 1件 / スキップ: 0件');
+  assert.equal(ui.writeLog.value.at(-1), '全件完了 1/1 0.00秒');
+  assert.ok(!ui.writeLog.value.some(message => typeof message === 'string' && message.startsWith('スキップ（未チェック）: ')));
+  ui.unmount();
+});
 
 test('write workflow opens progress immediately, blocks target changes, rejects stale events, and retains results', async () => {
   let ui, runArgs, release;

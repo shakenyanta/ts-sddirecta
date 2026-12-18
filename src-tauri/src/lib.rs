@@ -453,6 +453,7 @@ async fn prepare_sd_write(
     directory: String,
     drive: String,
     run_id: String,
+    selected_files: Vec<String>,
 ) -> Result<sd_batch::Plan, String> {
     if EXIT_WAITING.load(Ordering::SeqCst) {
         return Err("アプリの終了処理中です".into());
@@ -469,7 +470,7 @@ async fn prepare_sd_write(
             let _monitor = run.monitor(move |status| {
                 sd_session::operation(&app, status);
             });
-            let plan = sd_batch::prepare(&directory, &drive, &run_id)?;
+            let plan = sd_batch::prepare(&directory, &drive, &run_id, &selected_files)?;
             *WRITE_PLAN.lock().map_err(|e| e.to_string())? = Some(plan.clone());
             Ok(plan)
         })
@@ -508,7 +509,8 @@ async fn run_sd_write(run_id: String, app: tauri::AppHandle) -> Result<sd_batch:
                 let _monitor = run.monitor(move |status| {
                     sd_session::operation(&prepare_app, status);
                 });
-                let current = sd_batch::prepare(&plan.source, &plan.drive, &plan.run_id)?;
+                let selected_files: Vec<_> = plan.entries.iter().map(|entry| entry.filename.clone()).collect();
+                let current = sd_batch::prepare(&plan.source, &plan.drive, &plan.run_id, &selected_files)?;
                 if current != plan {
                     return Err(
                         "確認後にCSV・ファイル・SDが変更されました。書込内容を再確認してください"

@@ -447,6 +447,13 @@ const writeFiles = computed(() => [...sdloadingDictionary.value]
     .filter(([, area]) => area.accessFlag !== 'E')
     .map(([filename, area]) => ({ filename, description: area.description, startAddress: area.startAddress, endAddress: area.endAddress, individualInfo: fileIndividualInfos.value.get(filename)?.value ?? '', modifiedAt: fileMetadata.value.get(filename)?.modified_at ?? null, size: fileMetadata.value.get(filename)?.size ?? null, csvSize: Number.parseInt(area.endAddress, 16) - Number.parseInt(area.startAddress, 16) + 1 })));
 const allFileCount = computed(() => writeFiles.value.length);
+const uncheckedFiles = ref(new Set<string>());
+const checkedWriteFiles = computed(() => writeFiles.value.filter(file => !uncheckedFiles.value.has(file.filename)));
+function onFileCheckChanged(filename: string, checked: boolean) {
+    if (initializing.value || writing.value || closing.value) return;
+    if (checked) uncheckedFiles.value.delete(filename);
+    else uncheckedFiles.value.add(filename);
+}
 interface UpdateInfo { update_no: string; update_ver: string; condition: string; car_type: string }
 interface FileUpdates { files: Record<string, UpdateInfo[]>; warnings: string[] }
 const fileUpdates = ref<FileUpdates>({ files: {}, warnings: [] });
@@ -1007,6 +1014,7 @@ async function initializeSource(paths?: string[], refreshDirectory?: string, pre
 	ready = false;
 	sdDirectDictionary.value = new Map();
 	sdloadingDictionary.value = new Map();
+	uncheckedFiles.value = new Set();
 	sdAddressRange.value = null;
 	matchedFiles.value = [];
 	fileMetadata.value = new Map();
@@ -1136,6 +1144,9 @@ async function refreshMatchedFiles(report = false) {
 		for (const filename of result.files) {
 			const range = sdDirectDictionary.value.get(filename);
 			if (range) matchedDictionary.set(filename, { ...range });
+		}
+		if (useInputDirectory.value !== result.from_input || JSON.stringify(matchedFiles.value) !== JSON.stringify(result.files)) {
+			uncheckedFiles.value = new Set();
 		}
 		sdloadingDictionary.value = matchedDictionary;
 		folderMatches.value.set(folderMatchKey(sourceDirectory.value), matchedDictionary.size > 0);
@@ -1309,6 +1320,9 @@ async function restoreSdSession(snapshot: SdSession) {
 async function onSdWrite(drive: string) {
 	if (writeDialogOpen.value || writing.value || closing.value || initializing.value || !drive || !sourceDirectory.value) return;
     void appendMessage('「SD書込」ボタン押下');
+	const selectedFiles = checkedWriteFiles.value.map(file => file.filename);
+	const skippedFiles = writeFiles.value.filter(file => uncheckedFiles.value.has(file.filename)).map(file => file.filename);
+	if (!selectedFiles.length) { await appendMessage('書込対象が選択されていません。check列にチェックを入れてください'); return; }
 	if (!progressUnlisten) { await appendMessage('進捗通知を受信できません。アプリを再起動してください'); return; }
     restoringSession = false;
     operationKind.value = 'write';
@@ -1322,7 +1336,10 @@ async function onSdWrite(drive: string) {
     operationStatus.value = null;
     elapsedAnchor = performance.now();
     elapsedTimer = setInterval(() => { elapsedMs.value = Math.max(0, performance.now() - elapsedAnchor); }, 100);
-    writeLog.value = [];
+    writeLog.value = [
+        `書込対象: ${selectedFiles.length}件 / スキップ: ${skippedFiles.length}件`,
+        ...skippedFiles.map(filename => `スキップ（未チェック）: ${filename}`),
+    ];
     writeLogScroller.reset();
     writeTotal.value = 0;
     copyStatus.value = '';
@@ -1334,7 +1351,7 @@ async function onSdWrite(drive: string) {
         appendWriteMessage('SD書込の準備を開始します');
         // prepare_sd_write reads the latest CSV/files; run_sd_write revalidates
         // them before writing. Do not replay startup logs after the click log.
-		plan = await invoke<WritePlan>('prepare_sd_write', { directory: sourceDirectory.value, drive, runId: currentRun.value });
+		plan = await invoke<WritePlan>('prepare_sd_write', { directory: sourceDirectory.value, drive, runId: currentRun.value, selectedFiles });
 		if (!plan.entries.length) { await appendWriteMessage('書込対象なし（全エリアと一致するファイルがありません）'); return; }
 		pendingPlan.value = plan;
 		writeTotal.value = plan.entries.length;
@@ -1663,7 +1680,12 @@ function acceptProgress(event: WriteProgress) {
 		clearInterval(elapsedTimer);
 		elapsedTimer = undefined;
 	}
-	if (event.stage === 'done') void appendWriteMessage(`${operationKind.value === 'split' ? '分解終了・作成' : '全件完了'} ${event.completed}/${event.total} ${(event.elapsed_ms / 1000).toFixed(2)}秒`);
+	if (event.stage === 'done') {
+        const skippedCount = operationKind.value === 'write'
+            ? writeLog.value.filter(message => typeof message === 'string' && message.startsWith('スキップ（未チェック）: ')).length : 0;
+        const skippedSummary = skippedCount > 0 ? `（スキップ${skippedCount}件）` : '';
+        appendWriteMessage(`${operationKind.value === 'split' ? '分解終了・作成' : '全件完了'} ${event.completed}/${event.total} ${(event.elapsed_ms / 1000).toFixed(2)}秒${skippedSummary}`);
+    }
 }
 
 function acceptOperation(event: OperationStatus) {
@@ -1901,6 +1923,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 				<div v-show="activeOptionTab === 'files'" id="option-panel-files" class="option-tab-panel"
 					role="tabpanel" aria-labelledby="option-tab-files" tabindex="0">
 					<OptionGrid :directory="displayedDirectory" :files="optionFiles" :other-files="generalFiles" :other-files-loading="directoryFilesLoading" :other-files-error="directoryFilesError"
+						:unchecked-files="uncheckedFiles" @file-check-changed="onFileCheckChanged"
 						@main-update-saved="onMainUpdateSaved"
                         @split-five-m-file="onSplitFiveMFile"
 						:disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-bm-parameter="openBmParameter($event)" @open-file="openGridFile" @open-other-file="openGridFile($event, false, true)" />
@@ -2082,7 +2105,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
                 <p class="failure-note">{{ failureDetails.note }}</p>
             </section>
             <div ref="writeLogPanel" class="write-log" :class="{ 'format-log': operationKind === 'format' }" role="log" :aria-label="`${operationName}ログ`" tabindex="0" @scroll="writeLogScroller.onScroll">
-                <p v-for="(message, index) in writeLog" :key="index" :class="{ 'log-warning': typeof message !== 'string' && message.warning, 'log-done': typeof message === 'string' && (message.startsWith('全件完了') || message.startsWith('フォーマット完了 ')) }">{{ typeof message === 'string' ? message : message.text }}</p>
+                <p v-for="(message, index) in writeLog" :key="index" :class="{ 'log-warning': typeof message !== 'string' && message.warning, 'log-skipped': typeof message === 'string' && message.startsWith('スキップ（未チェック）: '), 'log-done': typeof message === 'string' && (message.startsWith('全件完了') || message.startsWith('フォーマット完了 ')) }">{{ typeof message === 'string' ? message : message.text }}</p>
             </div>
             <p v-if="transientNotice" class="write-notice" role="status">{{ transientNotice }}</p>
             <div class="write-actions">
@@ -2135,6 +2158,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 .write-log::-webkit-scrollbar-track, .write-log::-webkit-scrollbar-corner { background: #eee; }
 .write-log p { width: max-content; min-width: 100%; margin: 0; white-space: nowrap; overflow-wrap: normal; word-break: normal; }
 .write-log .log-warning { color: #ffb4ab; }
+.write-log .log-skipped { color: #ffd166; }
 .write-log .log-done { margin-top: 2px; padding: 2px 4px; border-radius: 3px; background: #183e46; color: #00d8ff; font-weight: bold; }
 .write-actions { display: flex; flex-wrap: wrap; flex-shrink: 0; justify-content: flex-end; align-items: center; gap: 6px; }
 .write-actions button { flex-shrink: 0; border-radius: 20px; padding: 5px 12px; font: inherit; line-height: 1.2; cursor: pointer; }
