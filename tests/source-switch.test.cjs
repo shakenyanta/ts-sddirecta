@@ -71,6 +71,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     ...utility('src/utils/historyPath.ts'),
     ...utility('src/utils/fileTimestamp.ts'),
     ...utility('src/utils/fileIconCache.ts'),
+    ...utility('src/utils/fiveMFile.ts'),
     ...utility('src/utils/sdWrite.ts'),
     createLogScroller: getPanel => utility('src/utils/logScroll.ts').createLogScroller(getPanel, {
       request: () => 1, cancel: () => {}, reducedMotion: () => false,
@@ -87,7 +88,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
       selectOptionTab, refreshOutputFiles, outputFiles, outputDirectory, outputError, outputLoading,
       generalFiles, directoryFilesLoading, directoryFilesError, refreshDirectoryFiles,
       sdDirectDictionary, sdloadingDictionary, sdAddressRange, requiredSdCapacity, matchedFiles, writeFiles, optionFiles, canSdWrite, allFileCount, initializing, messages, pathError,
-      onSdWrite, onSdRead, onSdFfInitialize, onSdFormat, startSdFormat, formatPlan, formatLabel, formatSimpleTest, formatStep, formatLabelValid, writeStage, canSdRead, popupTitle, statusLabel, closeWriteDialog, copyWriteLog, openDiagnosticLog, failureDetails, writeDialogOpen, writeLog, writing, pendingPlan, progress, percent, currentRun, transientNotice, operationStatus, operationDetail };
+      onSdWrite, onSdRead, onSplitFiveMFile, onSdFfInitialize, onSdFormat, startSdFormat, formatPlan, formatLabel, formatSimpleTest, formatStep, formatLabelValid, writeStage, canSdRead, popupTitle, statusLabel, closeWriteDialog, copyWriteLog, openDiagnosticLog, failureDetails, writeDialogOpen, writeLog, writing, pendingPlan, progress, percent, currentRun, transientNotice, operationStatus, operationDetail };
   `)(...Object.values(bindings));
   // Tests that call handlers without mounting model an already connected, idle view.
   api.writing.value = false;
@@ -1116,7 +1117,7 @@ test('embedded CSV is valid UTF-8 and preserves descriptions and added areas thr
   const csv = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync('config/sdDirectaxs.csv'));
   const { parseSdDirectCsv } = utility('src/utils/sdDirectCsv.ts');
   const parsed = parseSdDirectCsv(csv);
-  assert.equal(parsed.dictionary.size, 108);
+  assert.equal(parsed.dictionary.size, 109);
   assert.equal(parsed.dictionary.get('FILE-AA.001').description, 'ローディング回数制限');
   assert.equal(parsed.dictionary.get('FILE-AB.014').description, 'デジタコ14日目');
   assert.equal(parsed.dictionary.get('FILE-BW.002').endAddress, '02583DFF');
@@ -1669,13 +1670,19 @@ test('merged grid renders other files below TS rows with metadata only in filena
   const html = (await renderToString(createSSRApp(exports.default, {
     directory: 'C:\\selected', files: [{ filename: 'FILE-AA.001', description: 'TS', individualInfo: '' }],
     otherFiles: [{ filename: 'notes.txt', description: '', individualInfo: '', size: 1024,
-      modifiedAt: new Date(2026, 10, 18, 10, 30, 0).getTime() }],
+      modifiedAt: new Date(2026, 10, 18, 10, 30, 0).getTime() },
+      { filename: '2026121006192811-00007480-00003835.dat', ...utility('src/utils/fiveMFile.ts').fiveMFileInfo('2026121006192811-00007480-00003835.dat') }],
   }))).replace(/<!--[\s\S]*?-->/g, '');
   assert.ok(html.indexOf('FILE-AA.001') < html.indexOf('その他のファイル'));
   assert.ok(html.indexOf('その他のファイル') < html.indexOf('notes.txt'));
   assert.match(html, /title="notes\.txt\nサイズ: 1KB\n更新日時: 2026\/11\/18 10:30:00"/);
-  const lastRow = html.match(/<tr[^>]*>[^]*?<\/tr>/g).at(-1);
-  assert.deepEqual([...lastRow.matchAll(/<td\b[^>]*>([^]*?)<\/td>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim()), ['', 'notes.txt', '']);
+  const rows = html.match(/<tr[^>]*>[^]*?<\/tr>/g);
+  const notesRow = rows.find(row => row.includes('notes.txt'));
+  assert.deepEqual([...notesRow.matchAll(/<td\b[^>]*>([^]*?)<\/td>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim()), ['', 'notes.txt', '', '', '']);
+  const fiveMRow = rows.at(-1);
+  assert.match(fiveMRow, /class="five-m-description">5Mファイル<\/span>/);
+  assert.match(fiveMRow, /aria-label="5Mファイルを分解"/);
+  assert.match(fiveMRow, /26-12-10 06:19:28\.11 7480号\(3835\)/);
   assert.doesNotMatch(html, /<span>(サイズ|更新日時)<\/span>/);
 });
 
@@ -2863,6 +2870,36 @@ test('all-area read works without PC matches, shows export progress and locks ch
   assert.ok(ui.writeLog.value.some(m => typeof m === 'string' && m.startsWith('全件完了 2/2')));
   ui.closeWriteDialog();
   assert.equal(ui.writeDialogOpen.value, false);
+  ui.unmount();
+});
+
+test('5M split reads the selected root DAT without SD access and displays partial-file warnings', async () => {
+  const filename = '2026121006192811-00007480-00003835.dat';
+  let args, release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const ui = view(backend({
+    find_dictionary_files: () => ({ files: [], from_input: true, input_exists: true }),
+    list_directory_files: () => [{ filename, metadata: { size: 1200, modified_at: 1 } }],
+    split_five_m_file: value => { args = value; return waiting; },
+    run_sd_read: () => { throw new Error('must not read SD'); },
+  }));
+  await ui.mount();
+  await ui.initializeSource(['C:\\five-m']);
+  assert.equal(ui.generalFiles.value[0].individualInfo, '26-12-10 06:19:28.11 7480号(3835)');
+  const task = ui.onSplitFiveMFile(filename);
+  await until(() => !!args);
+  assert.equal(args.directory, 'C:\\five-m');
+  assert.equal(args.filename, filename);
+  assert.equal(ui.writing.value, true);
+  await ui.onSplitFiveMFile(filename); // A repeated request must not start another operation.
+  const warnings = ['FILE-AB.001: DATサイズ不足（176 / 1024バイト、部分保存）', 'FILE-AC.001: DATサイズ不足（0 / 1024バイト、未作成）'];
+  release({ progress: { run_id: args.runId, filename: '', index: 3, total: 3, completed: 2,
+    stage: 'done', processed_bytes: 1200, total_bytes: 1200, elapsed_ms: 10, file_ms: 0, error: null }, warnings });
+  await task;
+  assert.equal(ui.writing.value, false);
+  assert.equal(ui.popupTitle.value, '分解完了（サイズ不足あり）');
+  assert.deepEqual(ui.writeLog.value.filter(m => typeof m !== 'string' && m.warning).map(m => m.text), warnings);
+  ui.closeWriteDialog();
   ui.unmount();
 });
 

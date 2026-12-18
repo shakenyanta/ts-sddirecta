@@ -31,8 +31,10 @@ const mapNotice = computed(() => mapState.value.route?.unpositioned.length
     ? `未測位の地点を含みます：${mapState.value.route.unpositioned.join('・')}。MAPには記録された座標を使用します。` : '');
 const rows = computed(() => dailyReportRows(bytes.value, record.value, stopIndex.value));
 const recordLabels = computed(() => report.value.records.map((entry, index) => {
-    const payment = dailyReportRows(bytes.value, entry).find(row => row.format === 'payment')!;
-    return `${String(index + 1).padStart(4, '0')} ${payment.content} ${payment.detail}`;
+    const entryRows = dailyReportRows(bytes.value, entry);
+    const fare = entryRows.find(row => row.name === '料金')!.content.replace(/^0+(?=.)/, '');
+    const payment = entryRows.find(row => row.format === 'payment')!;
+    return `${String(index + 1).padStart(4, '0')} ${fare}円 ${payment.content} ${payment.detail}`;
 }));
 const previousRows = shallowRef<DailyReportRow[]>([]);
 const selectedRecordIndex = computed({
@@ -40,12 +42,18 @@ const selectedRecordIndex = computed({
     set: (index: number) => changeRecord(index),
 });
 
+function syncMapDatum() {
+    const content = rows.value.find(row => row.name === '測地系')?.content;
+    mapDatum.value = content === '00' ? 'tokyo' : 'world';
+}
+
 function changeRecord(index: number) {
     if (loading.value || index === recordIndex.value || index < 0 || index >= report.value.records.length) return;
     previousRows.value = rows.value;
     mapError.value = '';
     recordIndex.value = index;
     stopIndex.value = 0;
+    syncMapDatum();
 }
 function changeStop(index: number) {
     if (loading.value || !record.value || index === stopIndex.value || index < 0 || index > record.value.stopCount) return;
@@ -74,6 +82,7 @@ onMounted(async () => {
         if (!props.filename) throw new Error('解析するファイル名が指定されていません。');
         bytes.value = new Uint8Array(await invoke<number[]>('read_daily_report', { filename: props.filename }));
         report.value = parseDailyReport(bytes.value);
+        syncMapDatum();
         if (!report.value.records.length) error.value = '表示できる営業データがありません。';
         if (report.value.warnings.length) {
             console.warn('日報解析', { filename: props.filename, warnings: report.value.warnings });
@@ -90,21 +99,6 @@ onMounted(async () => {
     <main class="daily-report">
         <header class="report-toolbar">
             <h1>CBフォーマット</h1>
-            <div class="map-controls">
-                <button type="button" class="map-button" :disabled="loading || mapOpening || !mapState.route"
-                    :title="mapState.error || `乗車・全立寄・降車を地図で表示（${datumLabel}）`" @click="openMap">
-                    <svg viewBox="0 0 20 20" aria-hidden="true">
-                        <path d="m2 5 5-2 6 2 5-2v12l-5 2-6-2-5 2Zm5-2v12m6-4v6" />
-                        <path d="M16 6c0 2-3 5-3 5s-3-3-3-5a3 3 0 0 1 6 0Z" /><circle cx="13" cy="6" r=".7" />
-                    </svg>
-                    {{ mapOpening ? 'MAP…' : 'MAP' }}
-                </button>
-                <select v-model="mapDatum" class="datum-select" aria-label="地図の測地系設定"
-                    :disabled="mapOpening" @change="mapError = ''">
-                    <option value="world">世界測地系</option>
-                    <option value="tokyo">日本測地系</option>
-                </select>
-            </div>
             <div class="record-controls" aria-label="営業切替">
                 <ArrowButton direction="up" label="前の営業を表示" :disabled="loading || recordIndex <= 0"
                     @click="changeRecord(recordIndex - 1)" />
@@ -127,7 +121,25 @@ onMounted(async () => {
             <p v-if="mapError" role="alert">{{ mapError }}</p>
         </div>
         <DailyReportGrid :rows="rows" :previous-rows="previousRows" :stop-index="stopIndex" :stop-count="record?.stopCount ?? 0"
-            :disabled="loading || !record" @change-stop="changeStop" />
+            :disabled="loading || !record" @change-stop="changeStop">
+            <template #datum-detail>
+                <div class="map-controls">
+                    <select v-model="mapDatum" class="datum-select" aria-label="地図の測地系設定"
+                        :disabled="mapOpening" @change="mapError = ''">
+                        <option value="tokyo">00:日本測地系</option>
+                        <option value="world">01:世界測地系</option>
+                    </select>
+                    <button type="button" class="map-button" :disabled="loading || mapOpening || !mapState.route"
+                        :title="mapState.error || `乗車・全立寄・降車を地図で表示（${datumLabel}）`" @click="openMap">
+                        <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <path d="m2 5 5-2 6 2 5-2v12l-5 2-6-2-5 2Zm5-2v12m6-4v6" />
+                            <path d="M16 6c0 2-3 5-3 5s-3-3-3-5a3 3 0 0 1 6 0Z" /><circle cx="13" cy="6" r=".7" />
+                        </svg>
+                        {{ mapOpening ? 'MAP…' : 'MAP' }}
+                    </button>
+                </div>
+            </template>
+        </DailyReportGrid>
         <footer>
             <span aria-live="polite">表示：{{ stopIndex ? `立寄${stopIndex}` : '降車' }} ／ 立ち寄り {{ record?.stopCount ?? 0 }}件</span>
             <span v-if="report.checksum">チェックサム候補：{{ report.checksum }}（計算方式未確定）</span>
@@ -140,12 +152,12 @@ onMounted(async () => {
 .report-toolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 4px 12px; min-height: 28px; }
 h1 { flex-shrink: 0; color: #246b45; font-size: 14px; font-weight: 600; }
 .map-controls { display: flex; align-items: center; gap: 4px; }
-.map-button { display: inline-flex; align-items: center; justify-content: center; height: 22px; padding: 0 6px; gap: 4px; border: 1px solid #b8cce5; border-radius: 4px; background: #edf4fd; color: #255b9f; font: inherit; cursor: pointer; }
-.map-button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.map-button { display: inline-flex; align-items: center; justify-content: center; height: 16px; padding: 0 4px; gap: 4px; border: 1px solid #b8cce5; border-radius: 4px; background: #edf4fd; color: #255b9f; font: inherit; cursor: pointer; }
+.map-button svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .map-button:hover:not(:disabled) { background: #dbeafe; }
 .map-button:disabled { opacity: .35; cursor: default; }
 .map-button:focus-visible, .datum-select:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
-.datum-select { height: 22px; padding: 0 4px; border: 1px solid #b8cce5; border-radius: 4px; background: #fff; color: #255b9f; font: inherit; }
+.datum-select { height: 16px; padding: 0 4px; border: 1px solid #b8cce5; border-radius: 4px; background: #fff; color: #255b9f; font: inherit; }
 .datum-select:disabled { opacity: .35; }
 .record-controls { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-shrink: 0; }
 .record-controls :deep(.arrow-button) { width: 24px; height: 22px; padding: 0; }

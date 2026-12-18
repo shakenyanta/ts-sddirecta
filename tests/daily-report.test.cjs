@@ -339,11 +339,14 @@ test('grid highlights changed cells by field identity, including blank values an
   assert.doesNotMatch(html, /class="changed-cell"/);
 });
 
-test('sale options show payment contents and details for every stop count, including unknown codes', async () => {
+test('sale options show zero-suppressed fares and payment details for every stop count, including unknown codes', async () => {
   const codes = [0x01, 0x6f, 0x02, 0xfe];
+  const fares = ['00010110', '00000000', '12345678', '00000001'];
+  const fareOffset = report.dailyReportFields.slice(0, 8).reduce((sum, field) => sum + field.size, 0);
   const paymentOffset = report.dailyReportFields.slice(0, 11).reduce((sum, field) => sum + field.size, 0);
   const entries = codes.map((code, stops) => {
     const entry = record(stops);
+    entry.set(Buffer.from(fares[stops], 'hex'), fareOffset + stops * report.dailyReportStopLength);
     entry[paymentOffset + stops * report.dailyReportStopLength] = code;
     return entry;
   });
@@ -351,12 +354,13 @@ test('sale options show payment contents and details for every stop count, inclu
   assert.deepEqual(ui.recordLabels.value, []);
   await mount();
   assert.deepEqual(ui.recordLabels.value, [
-    '0001 01 現収', '0002 6F 交通系IC（スイカ・パスモ）決済', '0003 02 未収／チケット', '0004 FE 未定義',
+    '0001 10110円 01 現収', '0002 0円 6F 交通系IC（スイカ・パスモ）決済', '0003 12345678円 02 未収／チケット', '0004 1円 FE 未定義',
   ]);
   ui.changeRecord(1);
   ui.changeStop(1);
   const payment = ui.rows.value.find(row => row.format === 'payment');
-  assert.equal(ui.recordLabels.value[1], `0002 ${payment.content} ${payment.detail}`);
+  assert.equal(ui.recordLabels.value[1], `0002 0円 ${payment.content} ${payment.detail}`);
+  assert.equal(ui.rows.value.find(row => row.name === '料金').content, '00000000');
   assert.equal(ui.selectedRecordIndex.value, 1);
 });
 
@@ -459,7 +463,7 @@ test('MAP opens the current sale on demand, preserves comparisons and reports fa
   await ui.openMap();
   assert.equal(calls.length, 0);
   await mount();
-  assert.equal(ui.mapDatum.value, 'world');
+  assert.equal(ui.mapDatum.value, 'tokyo');
   ui.changeStop(2);
   const previous = ui.previousRows.value;
   const opening = ui.openMap();
@@ -486,4 +490,36 @@ test('MAP opens the current sale on demand, preserves comparisons and reports fa
   assert.equal(invalid.ui.mapState.value.route, null);
   assert.match(invalid.ui.mapState.value.error, /範囲外/);
   await invalid.ui.openMap();
+});
+
+
+test('datum follows initial load and both sale navigation controls', async () => {
+  function entry(code) {
+    const data = mapRecord(1);
+    const fieldIndex = report.dailyReportFields.findIndex(field => field.name === '\u6e2c\u5730\u7cfb');
+    const offset = report.dailyReportFields.slice(0, fieldIndex).reduce((sum, field) => sum + field.size, 0);
+    data[offset + report.dailyReportStopLength] = code;
+    return data;
+  }
+  const calls = [];
+  const { ui, mount } = view(async command => {
+    calls.push(command);
+    return Array.from(file([entry(0), entry(1), entry(0xff)]));
+  });
+  await mount();
+  assert.equal(ui.mapDatum.value, 'tokyo');
+  ui.mapDatum.value = 'world';
+  ui.changeStop(1);
+  assert.equal(ui.mapDatum.value, 'world');
+  ui.changeRecord(1);
+  assert.equal(ui.mapDatum.value, 'world');
+  ui.changeRecord(0);
+  assert.equal(ui.mapDatum.value, 'tokyo');
+  ui.selectedRecordIndex.value = 1;
+  assert.equal(ui.mapDatum.value, 'world');
+  ui.selectedRecordIndex.value = 0;
+  assert.equal(ui.mapDatum.value, 'tokyo');
+  ui.selectedRecordIndex.value = 2;
+  assert.equal(ui.mapDatum.value, 'world');
+  assert.deepEqual(calls, ['read_daily_report']);
 });

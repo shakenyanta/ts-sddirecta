@@ -19,7 +19,7 @@ pub(crate) fn output_directory() -> Result<PathBuf, String> {
         .join("output"))
 }
 
-fn areas(csv: &str) -> Result<Vec<Entry>, String> {
+pub(crate) fn areas(csv: &str) -> Result<Vec<Entry>, String> {
     if !csv
         .lines()
         .any(|l| l.split(',').next().is_some_and(|f| f.trim() == "E"))
@@ -156,7 +156,7 @@ fn inspect_output(output: &Path, entries: &[Entry]) -> Result<Vec<PathBuf>, Stri
     Ok(files)
 }
 
-fn reset_output(output: &Path, entries: &[Entry]) -> Result<(), String> {
+pub(crate) fn reset_output(output: &Path, entries: &[Entry]) -> Result<(), String> {
     let files = inspect_output(output, entries)?;
     fs::create_dir_all(output).map_err(|e| format!("outputを作成できません: {e}"))?;
     for file in files {

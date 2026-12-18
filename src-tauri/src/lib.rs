@@ -27,6 +27,7 @@ mod sd_detection;
 mod sd_ff_batch;
 mod sd_format;
 mod sd_read_batch;
+mod five_m_file;
 mod sd_worker;
 mod source_directory;
 mod source_access;
@@ -541,6 +542,20 @@ async fn run_sd_read(
 }
 
 #[tauri::command]
+async fn split_five_m_file(directory: String, filename: String, run_id: String, app: tauri::AppHandle) -> Result<five_m_file::SplitResult, String> {
+    if edition::current().edition != edition::Edition::Pro {
+        return Err("ファイル一覧からの5Mファイル分解はプロ版専用です".into());
+    }
+    let _guard = SdActivityGuard::acquire()?;
+    let mut session = sd_session::Session::start(&app, "split", &run_id, false);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        five_m_file::split(directory, filename, run_id, |progress| sd_session::progress(&app, progress))
+    }).await.map_err(|e| e.to_string()).and_then(|result| result);
+    session.finish(&result);
+    result
+}
+
+#[tauri::command]
 fn get_executable_directory() -> Result<String, String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let directory = executable
@@ -896,6 +911,7 @@ pub fn run() {
             discard_sd_write,
             run_sd_write,
             run_sd_read,
+            split_five_m_file,
             run_sd_ff_initialize,
             prepare_sd_format,
             discard_sd_format,

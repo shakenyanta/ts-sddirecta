@@ -76,7 +76,10 @@ function cellTitle(value: string, previous: string | undefined) {
                                 <td :class="{ 'changed-cell': row.previousContent !== undefined }"
                                     :title="cellTitle(row.content, row.previousContent)">{{ row.content }}</td>
                                 <td :class="{ 'changed-cell': row.previousDetail !== undefined }"
-                                    :title="cellTitle(row.detail, row.previousDetail)">{{ row.detail }}</td>
+                                    :title="cellTitle(row.detail, row.previousDetail)">
+                                    <slot v-if="row.name === '測地系'" name="datum-detail">{{ row.detail }}</slot>
+                                    <template v-else>{{ row.detail }}</template>
+                                </td>
                             </tr>
                         </tbody>
                     </table>

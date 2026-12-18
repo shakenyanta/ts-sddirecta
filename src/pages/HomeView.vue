@@ -376,10 +376,10 @@ let sessionRevision = -1;
 let sessionUnlisten: UnlistenFn | undefined;
 let pendingSession: SdSession | null = null;
 interface SdSession {
-    run_id: string; kind: 'write' | 'read' | 'ff' | 'format'; running: boolean;
+    run_id: string; kind: 'write' | 'read' | 'ff' | 'format' | 'split'; running: boolean;
     preparation: boolean; simple_test: boolean; revision: number;
     progress: WriteProgress | null; operation: OperationStatus | null;
-    result: WriteProgress | FormatResult | FormatPlan | WritePlan | null;
+    result: WriteProgress | FormatResult | FormatPlan | WritePlan | FiveMSplitResult | null;
     error: string | null; milestones: WriteProgress[];
 }
 const sdMenu = ref<InstanceType<typeof SdMenu> | null>(null);
@@ -410,9 +410,12 @@ const copyStatus = ref('');
 const operationError = ref('');
 const failureDetails = computed(() => writeStage.value === 'failed' && operationError.value
     ? explainSdFailure(operationError.value, operationKind.value === 'ff' && progress.value === null) : null);
-const operationKind = ref<'read' | 'write' | 'ff' | 'format'>('write');
-const operationName = computed(() => operationKind.value === 'format' ? 'フォーマット' : operationKind.value === 'ff' ? 'SD FF初期化' : operationKind.value === 'read' ? 'SD読込' : 'SD書込');
+interface FiveMSplitResult { progress: WriteProgress; warnings: string[] }
+const splitWarnings = ref<string[]>([]);
+const operationKind = ref<'read' | 'write' | 'ff' | 'format' | 'split'>('write');
+const operationName = computed(() => operationKind.value === 'split' ? '5Mファイル分解' : operationKind.value === 'format' ? 'フォーマット' : operationKind.value === 'ff' ? 'SD FF初期化' : operationKind.value === 'read' ? 'SD読込' : 'SD書込');
 const popupTitle = computed(() => writing.value ? `${statusLabel.value}…`
+    : operationKind.value === 'split' ? (writeStage.value === 'done' ? (splitWarnings.value.length ? '分解完了（サイズ不足あり）' : '分解完了') : '分解失敗')
     : operationKind.value === 'format' ? (writeStage.value === 'confirm' || writeStage.value === 'done' ? 'SDフォーマット' : 'フォーマット失敗')
     : operationKind.value === 'ff' ? (writeStage.value === 'done' ? 'FF初期化完了' : 'FF初期化失敗')
     : operationKind.value === 'read' ? (writeStage.value === 'done' ? '読込完了' : '読込失敗')
@@ -1240,6 +1243,7 @@ async function restoreSdSession(snapshot: SdSession) {
     sessionRevision = snapshot.revision;
     currentRun.value = snapshot.run_id;
     operationKind.value = snapshot.kind;
+    splitWarnings.value = [];
     formatSimpleTest.value = snapshot.simple_test;
     formatPlan.value = null; // Never restore an executable confirmation or replay an SD command.
     formatResult.value = null;
@@ -1284,6 +1288,10 @@ async function restoreSdSession(snapshot: SdSession) {
             formatStep.value = formatTotal.value;
             writeStage.value = 'done';
             appendWriteMessage('フォーマット完了');
+        } else if (snapshot.kind === 'split' && snapshot.result) {
+            const result = snapshot.result as FiveMSplitResult;
+            acceptProgress(result.progress);
+            showSplitWarnings(result.warnings);
         } else if (snapshot.result) {
             // Also accept the returned terminal result if the last event was lost.
             acceptProgress(snapshot.result as WriteProgress);
@@ -1368,11 +1376,23 @@ async function onSdWrite(drive: string) {
 	}
 }
 
-async function onSdRead(drive: string) {
-    if (writeDialogOpen.value || writing.value || closing.value || initializing.value || !drive || !sourceDirectory.value) return;
+function showSplitWarnings(warnings: string[]) {
+    splitWarnings.value = warnings;
+    appendWriteMessage(...warnings.map(text => ({ text, warning: true as const })));
+}
+
+async function onSplitFiveMFile(filename: string) {
+    if (directoryFilesLoading.value || !generalFiles.value.some(file => file.filename === filename && file.description === '5Mファイル')) return;
+    logButtonPress('5Mファイルを分解');
+    await onSdRead('', filename);
+}
+
+async function onSdRead(drive: string, filename?: string) {
+    if (writeDialogOpen.value || writing.value || closing.value || initializing.value || (!drive && !filename) || !sourceDirectory.value) return;
     if (!progressUnlisten) { await appendMessage('進捗通知を受信できません。アプリを再起動してください'); return; }
     restoringSession = false;
-    operationKind.value = 'read';
+    operationKind.value = filename ? 'split' : 'read';
+    splitWarnings.value = [];
     operationError.value = '';
     writing.value = true;
     dragging.value = false;
@@ -1392,10 +1412,17 @@ async function onSdRead(drive: string) {
         await nextTick();
         writeDialog.value?.showModal();
         const executableDirectory = await invoke<string>('get_executable_directory');
-        appendWriteMessage(`SD読込元: ${drive}`, `保存先: ${executableDirectory.replace(/[\\/]+$/, '')}\\output`,
-            'CSV・SDの検査後、output直下のファイルをすべて削除します。サブフォルダーは残します。');
+        appendWriteMessage(filename ? `分解元: ${sourceDirectory.value}\\${filename}` : `SD読込元: ${drive}`, `保存先: ${executableDirectory.replace(/[\\/]+$/, '')}\\output`,
+            '読込元の検査後、output直下のファイルをすべて削除します。サブフォルダーは残します。');
         writeStage.value = 'waiting';
-        const done = await invoke<WriteProgress>('run_sd_read', { directory: sourceDirectory.value, drive, runId: currentRun.value });
+        let done: WriteProgress;
+        if (filename) {
+            const result = await invoke<FiveMSplitResult>('split_five_m_file', { directory: sourceDirectory.value, filename, runId: currentRun.value });
+            done = result.progress;
+            showSplitWarnings(result.warnings);
+        } else {
+            done = await invoke<WriteProgress>('run_sd_read', { directory: sourceDirectory.value, drive, runId: currentRun.value });
+        }
         acceptProgress(done);
         if (latestProgress()?.stage !== 'done') throw new Error('正常完了通知を確認できませんでした');
     } catch (error) {
@@ -1403,7 +1430,7 @@ async function onSdRead(drive: string) {
         operationError.value = String(error);
         const last = latestProgress();
         if (last) progress.value = { ...last, stage: 'failed' };
-        appendWriteMessage({ text: `SD読込を停止しました: ${String(error)}`, warning: true });
+        appendWriteMessage({ text: `${operationName.value}を停止しました: ${String(error)}`, warning: true });
         if (last) {
             appendWriteMessage(`保存完了 ${last.completed}/${last.total}`);
             if (last.index > last.completed) appendWriteMessage({ text: `${last.filename}: 不完全なファイルが残っている可能性があります`, warning: true });
@@ -1636,7 +1663,7 @@ function acceptProgress(event: WriteProgress) {
 		clearInterval(elapsedTimer);
 		elapsedTimer = undefined;
 	}
-	if (event.stage === 'done') void appendWriteMessage(`全件完了 ${event.completed}/${event.total} ${(event.elapsed_ms / 1000).toFixed(2)}秒`);
+	if (event.stage === 'done') void appendWriteMessage(`${operationKind.value === 'split' ? '分解終了・作成' : '全件完了'} ${event.completed}/${event.total} ${(event.elapsed_ms / 1000).toFixed(2)}秒`);
 }
 
 function acceptOperation(event: OperationStatus) {
@@ -1875,6 +1902,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 					role="tabpanel" aria-labelledby="option-tab-files" tabindex="0">
 					<OptionGrid :directory="displayedDirectory" :files="optionFiles" :other-files="generalFiles" :other-files-loading="directoryFilesLoading" :other-files-error="directoryFilesError"
 						@main-update-saved="onMainUpdateSaved"
+                        @split-five-m-file="onSplitFiveMFile"
 						:disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-bm-parameter="openBmParameter($event)" @open-file="openGridFile" @open-other-file="openGridFile($event, false, true)" />
 				</div>
                 <div v-if="features.reportManagement" v-show="activeOptionTab === 'reports'" id="option-panel-reports" class="option-tab-panel"
@@ -2059,7 +2087,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
             <p v-if="transientNotice" class="write-notice" role="status">{{ transientNotice }}</p>
             <div class="write-actions">
                 <button v-if="operationKind === 'format' && writeStage === 'confirm'" type="button" class="close-write" :disabled="writing || !formatLabelValid" @click="startSdFormat">開始</button>
-                <button v-if="operationKind === 'read'" type="button" class="copy-log open-output" :disabled="writing" @click="openOutput">outputを開く</button>
+                <button v-if="operationKind === 'read' || operationKind === 'split'" type="button" class="copy-log open-output" :disabled="writing" @click="openOutput">outputを開く</button>
                 <button v-if="failureDetails" type="button" class="copy-log" :disabled="writing" @click="openDiagnosticLog">診断ログを開く</button>
                 <button v-if="failureDetails && features.supportReports" type="button" class="copy-log report-sd-button" :disabled="writing || closing" @click="bugReport?.open()">報告</button>
                 <button type="button" class="copy-log" aria-live="polite" @click="copyWriteLog">{{ copyStatus || 'ログをコピー' }}</button>

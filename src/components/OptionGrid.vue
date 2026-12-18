@@ -13,7 +13,7 @@ interface GridFile {
 }
 const props = defineProps<{ files: GridFile[]; otherFiles?: GridFile[]; otherFilesLoading?: boolean; otherFilesError?: string;
     directory: string; disabled?: boolean; variant?: 'files' | 'output' }>();
-const emit = defineEmits<{ openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; analyzeDailyReport: [filename: string]; mainUpdateSaved: [directory: string, message: string] }>();
+const emit = defineEmits<{ openReceipt: []; openBmParameter: [filename: string]; openFile: [filename: string]; openOtherFile: [filename: string]; splitFiveMFile: [filename: string]; analyzeDailyReport: [filename: string]; mainUpdateSaved: [directory: string, message: string] }>();
 const mainUpdateEditor = ref<InstanceType<typeof MainUpdateEditor> | null>(null);
 function canEditMainUpdate(file: GridFile, column: string) {
     const value = column === '車種' ? file.carType : column === '条件' ? file.condition : column === '更新Ver' ? file.updateVer : undefined;
@@ -258,7 +258,21 @@ const backgroundColumns = computed(() => columns.value
                             <span>{{ file.filename }}</span>
                         </span>
                     </td>
-                    <td>{{ file.description }}</td>
+                    <td>
+                        <span v-if="file.description === '5Mファイル'" class="individual-info-with-details">
+                            <span class="five-m-description">{{ file.description }}</span>
+                            <button type="button" class="details-button" :disabled="disabled || otherFilesLoading"
+                                title="5Mファイルを分解" aria-label="5Mファイルを分解"
+                                @click.stop="emit('splitFiveMFile', file.filename)">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <rect x="9" y="2" width="6" height="5" rx="1" />
+                                    <path d="M12 7v5M4 16v-4h16v4M12 12v4" />
+                                    <rect x="1" y="16" width="6" height="6" rx="1" /><rect x="9" y="16" width="6" height="6" rx="1" /><rect x="17" y="16" width="6" height="6" rx="1" />
+                                </svg>
+                            </button>
+                        </span>
+                        <template v-else>{{ file.description }}</template>
+                    </td>
                     <td :title="file.individualInfo || undefined">{{ file.individualInfo }}</td>
                     <td :colspan="columns.length - 4"></td>
                 </tr>
@@ -310,6 +324,7 @@ const backgroundColumns = computed(() => columns.value
 .other-files-heading td { background: #edf4fd; color: #255b9f; border-top: 1px solid #cbd5e1; }
 .individual-info-with-details { display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; }
 .individual-info-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.five-m-description { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .details-button {
     display: inline-flex;
     align-items: center;
