@@ -1203,17 +1203,16 @@ impl crate::sd_batch::Disk for BatchDisk {
             || {
                 self.seek(address, data.len())?;
                 let mut count = 0;
-                if unsafe {
-                    ReadFile(
-                        self.io_handle(),
-                        data.as_mut_ptr() as *mut _,
-                        data.len() as u32,
-                        &mut count,
-                        std::ptr::null_mut(),
-                    )
-                } == 0
-                {
-                    let error = io::Error::last_os_error();
+                if let Err(error) = crate::sd_io::call(
+                    &format!("ReadFile address={address:#X} bytes={}", data.len()),
+                    || unsafe {
+                        ReadFile(self.io_handle(), data.as_mut_ptr(), data.len() as u32,
+                            &mut count, std::ptr::null_mut())
+                    },
+                ) {
+                    if error.kind() == io::ErrorKind::TimedOut {
+                        return Err(error.to_string());
+                    }
                     let detail = disk_snapshot(self.physical.0, self._volume.0, "read_failed");
                     return Err(format!(
                         "SD読込失敗: {error}\n読込位置: {address:#X} / サイズ: {} バイト\n{detail}",
@@ -1239,18 +1238,16 @@ impl crate::sd_batch::Disk for BatchDisk {
             || {
                 self.seek(address, data.len())?;
                 let mut count = 0;
-                if unsafe {
-                    WriteFile(
-                        self.io_handle(),
-                        data.as_ptr() as *const _,
-                        data.len() as u32,
-                        &mut count,
-                        std::ptr::null_mut(),
-                    )
-                } == 0
-                {
-                    // Capture immediately: diagnostic IOCTLs must not replace GetLastError.
-                    let error = io::Error::last_os_error();
+                if let Err(error) = crate::sd_io::call(
+                    &format!("WriteFile address={address:#X} bytes={}", data.len()),
+                    || unsafe {
+                        WriteFile(self.io_handle(), data.as_ptr(), data.len() as u32,
+                            &mut count, std::ptr::null_mut())
+                    },
+                ) {
+                    if error.kind() == io::ErrorKind::TimedOut {
+                        return Err(error.to_string());
+                    }
                     crate::diagnostics::record("ERROR", &format!(
                         "write failed handle={:#X} address={address:#X} bytes={} transferred={count} sector={} address_aligned={} length_aligned={} buffer_aligned={} win32_error={:?}",
                         self.io_handle(), data.len(), self.sector,
@@ -1327,19 +1324,15 @@ pub fn sd_read(physical_drive_num: u32, address: u64, size: usize) -> Result<Vec
         let mut aligned_buffer = vec![0u8; aligned_size];
         let mut bytes_read: u32 = 0;
 
-        let ok_read = ReadFile(
+        let read_result = crate::sd_io::call("ReadFile single SD read", || ReadFile(
             h_physical,
             aligned_buffer.as_mut_ptr() as *mut _,
             aligned_size as u32,
             &mut bytes_read,
             std::ptr::null_mut(),
-        );
+        ));
 
-        let last_err = if ok_read == 0 {
-            Some(io::Error::last_os_error())
-        } else {
-            None
-        };
+        let last_err = read_result.err();
         CloseHandle(h_physical);
 
         if let Some(e) = last_err {
@@ -1503,16 +1496,15 @@ pub fn sd_write(
             let final_size = final_buffer.len();
 
             let mut bytes_written_in_chunk: u32 = 0;
-            let ok_write = WriteFile(
+            let io_result = crate::sd_io::call("WriteFile single SD write", || WriteFile(
                 h_physical,
                 final_buffer.as_ptr() as *const _,
                 final_size as u32,
                 &mut bytes_written_in_chunk,
                 std::ptr::null_mut(),
-            );
+            ));
 
-            if ok_write == 0 {
-                let err = io::Error::last_os_error();
+            if let Err(err) = io_result {
                 CloseHandle(h_physical);
                 if volume_locked {
                     DeviceIoControl(
@@ -1677,16 +1669,15 @@ pub fn sd_fill(
         while total_written < aligned_total_size {
             let to_write = std::cmp::min(chunk_size, aligned_total_size - total_written);
             let mut bytes_written: u32 = 0;
-            let ok = WriteFile(
+            let io_result = crate::sd_io::call("WriteFile single SD fill", || WriteFile(
                 h_physical,
                 buffer.as_ptr() as *const _,
                 to_write as u32,
                 &mut bytes_written,
                 std::ptr::null_mut(),
-            );
+            ));
 
-            if ok == 0 {
-                let err = io::Error::last_os_error();
+            if let Err(err) = io_result {
                 CloseHandle(h_physical);
                 if volume_locked {
                     DeviceIoControl(
@@ -1783,16 +1774,15 @@ pub fn sd_verify_fill(
         while total_read < aligned_size {
             let to_read = std::cmp::min(chunk_size, aligned_size - total_read);
             let mut bytes_read: u32 = 0;
-            let ok = ReadFile(
+            let io_result = crate::sd_io::call("ReadFile single SD verify", || ReadFile(
                 h_physical,
                 buffer.as_mut_ptr() as *mut _,
                 to_read as u32,
                 &mut bytes_read,
                 std::ptr::null_mut(),
-            );
+            ));
 
-            if ok == 0 {
-                let err = io::Error::last_os_error();
+            if let Err(err) = io_result {
                 CloseHandle(h_physical);
                 return Err(err);
             }

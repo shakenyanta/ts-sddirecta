@@ -25,6 +25,7 @@ mod portable_update;
 mod sd_batch;
 mod sd_detection;
 mod sd_ff_batch;
+mod sd_io;
 mod sd_format;
 mod sd_read_batch;
 mod five_m_file;

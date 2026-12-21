@@ -90,7 +90,13 @@ impl Run {
                         notify(OperationStatus {
                             run_id: context.run_id.clone(),
                             operation_id: id,
-                            detail: operation_label(&name),
+                            detail: if elapsed >= crate::sd_io::TIMEOUT.as_millis() as u64
+                                && (name.starts_with("ReadFile") || name.starts_with("WriteFile"))
+                            {
+                                format!("{}（タイムアウト・入出力の停止確認待ち）", operation_label(&name))
+                            } else {
+                                operation_label(&name)
+                            },
                             operation_ms: elapsed,
                             waiting: elapsed >= 5000,
                         });
