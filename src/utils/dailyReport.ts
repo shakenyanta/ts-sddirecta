@@ -23,7 +23,7 @@ export const dailyReportFields: readonly DailyReportField[] = [
     { name: '■支払区分', size: 1, format: 'payment' },
     { name: 'その他1', size: 3 },
     { name: 'その他2', size: 3 },
-    { name: 'メーター料金', size: 4, format: 'currency' },
+    { name: 'メータ料金', size: 4, format: 'currency' },
     { name: '営業回数', size: 2 },
     { name: '事前確定金額,DeNA貸切,DeNA定額(立替,ETC料金は除く)', size: 4, format: 'currency' },
     { name: 'タブレット障害者割引金額(事前確定)', size: 4, format: 'currency' },
