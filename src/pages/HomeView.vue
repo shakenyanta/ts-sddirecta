@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -36,8 +36,13 @@ const optionTabDefinitions = [
     { id: 'output', label: 'output' },
     { id: 'reports', label: '報告' },
 ] as const;
-type OptionTabId = typeof optionTabDefinitions[number]['id'];
-const optionTabs = computed(() => optionTabDefinitions.filter(tab => tab.id !== 'reports' || features.value.reportManagement));
+type OptionTabId = typeof optionTabDefinitions[number]['id'] | `folder:${string}`;
+const registeredFolderTabs = computed(() => historyPathRules.value.filter(rule => rule.placement === 'tab')
+    .map(rule => ({ ...rule, id: `folder:${encodeURIComponent(rule.folder)}` as const })));
+const optionTabs = computed(() => [
+    ...optionTabDefinitions.filter(tab => tab.id !== 'reports' || features.value.reportManagement),
+    ...registeredFolderTabs.value,
+]);
 const activeOptionTab = ref<OptionTabId>('files');
 const optionTabStorageKey = 'sddirecta-option-tab-v1';
 
@@ -564,8 +569,53 @@ const outputFiles = computed(() => {
     return expandOptionFiles(files, new Map(Object.entries(result.individual_infos)), result.file_updates);
 });
 
+// This list is independent of the source folder, folder tree and SD write selection.
+const activeRegisteredFolder = computed(() => registeredFolderTabs.value.find(tab => tab.id === activeOptionTab.value));
+const registeredDirectoryFiles = ref<DirectoryFile[]>([]);
+const registeredFileIcons = ref(new Map<string, string>());
+const registeredFilesLoading = ref(false);
+const registeredFilesError = ref('');
+let registeredFilesRequest = 0;
+const registeredFiles = computed(() => registeredDirectoryFiles.value.map(file => ({
+    filename: file.filename, description: '', individualInfo: '',
+    size: file.metadata.size, modifiedAt: file.metadata.modified_at,
+    icon: registeredFileIcons.value.get(file.filename),
+})));
+
+watch(optionTabs, tabs => {
+    if (!tabs.some(tab => tab.id === activeOptionTab.value)) setOptionTab('files');
+});
+watch(() => activeRegisteredFolder.value?.folder, () => { void refreshRegisteredFiles(); });
+
+async function refreshRegisteredFiles() {
+    const request = ++registeredFilesRequest;
+    const directory = activeRegisteredFolder.value?.folder;
+    registeredDirectoryFiles.value = [];
+    registeredFileIcons.value = new Map();
+    registeredFilesError.value = '';
+    registeredFilesLoading.value = false;
+    if (!features.value.optionPanel || disposed || closing.value || !directory) return;
+    const active = () => !disposed && request === registeredFilesRequest && activeRegisteredFolder.value?.folder === directory;
+    registeredFilesLoading.value = true;
+    try {
+        const files = await invoke<DirectoryFile[]>('list_directory_files', { directory });
+        if (!active()) return;
+        registeredDirectoryFiles.value = files;
+        void loadFileIcons(directory, files.map(file => ({ filename: file.filename, size: file.metadata.size, modifiedAt: file.metadata.modified_at })), active,
+            icons => { registeredFileIcons.value = new Map([...registeredFileIcons.value, ...Object.entries(icons)]); });
+    } catch (error) {
+        if (!active()) return;
+        registeredFilesError.value = `ファイル一覧を取得できませんでした: ${directory}: ${String(error)}`;
+        await appendMessage({ text: registeredFilesError.value, warning: true });
+    } finally {
+        if (active()) registeredFilesLoading.value = false;
+    }
+}
+
 async function selectOptionTab(id: OptionTabId) {
+    const reselected = activeOptionTab.value === id;
     setOptionTab(id);
+    if (reselected && activeRegisteredFolder.value) await refreshRegisteredFiles();
     if (id === 'output') await refreshOutputFiles();
     if (id === 'files') await refreshDirectoryFiles();
 }
@@ -1002,6 +1052,7 @@ function onRefreshKey(event: KeyboardEvent) {
 		return;
 	}
 	if (event.repeat || initializing.value || disposed) return;
+	if (activeRegisteredFolder.value) { void refreshRegisteredFiles(); return; }
 	void initializeSource(undefined, sourceDirectory.value || undefined);
 }
 
@@ -1757,10 +1808,10 @@ async function openDailyReport(filename: string) {
         openingDailyReport.value = false;
     }
 }
-async function openGridFile(filename: string, output = false, general = false) {
-    const directory = general ? sourceDirectory.value : output ? outputDirectory.value : displayedDirectory.value;
-    const files = general ? generalFiles.value : output ? outputFiles.value : optionFiles.value;
-    if (openingFile.value || initializing.value || writing.value || closing.value || (output && outputLoading.value) || (general && directoryFilesLoading.value) || !directory) return;
+async function openGridFile(filename: string, output = false, general = false, registered = false) {
+    const directory = registered ? activeRegisteredFolder.value?.folder : general ? sourceDirectory.value : output ? outputDirectory.value : displayedDirectory.value;
+    const files = registered ? registeredFiles.value : general ? generalFiles.value : output ? outputFiles.value : optionFiles.value;
+    if (openingFile.value || initializing.value || writing.value || closing.value || (output && outputLoading.value) || (general && directoryFilesLoading.value) || (registered && registeredFilesLoading.value) || !directory) return;
     if (!files.some(file => file.filename === filename)) return;
     openingFile.value = true;
     try {
@@ -1914,7 +1965,8 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 					<button v-for="(tab, index) in optionTabs" :id="`option-tab-${tab.id}`" :key="tab.id"
 						type="button" role="tab" :aria-selected="activeOptionTab === tab.id"
 						:aria-controls="`option-panel-${tab.id}`" :tabindex="activeOptionTab === tab.id ? 0 : -1"
-						:title="tab.id === 'reports' ? reportMonitor?.error || undefined : undefined"
+						:title="'folder' in tab ? tab.folder : tab.id === 'reports' ? reportMonitor?.error || undefined : undefined"
+						:style="'folder' in tab ? historyPathColorStyle(tab.color) : undefined"
 						@click="selectOptionTab(tab.id)" @keydown="navigateOptionTab($event, index)">
                         {{ tab.label }}
                         <span v-if="tab.id === 'reports' && reportUnread" class="report-badge" role="status" :aria-label="`未読${reportUnread}件`">{{ reportUnread > 99 ? '99+' : reportUnread }}</span>
@@ -1942,6 +1994,12 @@ function resize(event: PointerEvent, divider: 1 | 2) {
                         @split-five-m-file="onSplitFiveMFile"
 						:disabled="initializing || writing || closing" @open-receipt="openReceipt()" @open-bm-parameter="openBmParameter($event)" @open-file="openGridFile" @open-other-file="openGridFile($event, false, true)" />
 				</div>
+                <div v-if="activeRegisteredFolder" :id="`option-panel-${activeRegisteredFolder.id}`" class="option-tab-panel"
+                    role="tabpanel" :aria-labelledby="`option-tab-${activeRegisteredFolder.id}`" tabindex="0">
+                    <OptionGrid :directory="activeRegisteredFolder.folder" :files="[]" :other-files="registeredFiles"
+                        :other-files-loading="registeredFilesLoading" :other-files-error="registeredFilesError"
+                        :disabled="initializing || writing || closing" @open-other-file="openGridFile($event, false, false, true)" />
+                </div>
                 <div v-if="features.reportManagement" v-show="activeOptionTab === 'reports'" id="option-panel-reports" class="option-tab-panel"
                     role="tabpanel" aria-labelledby="option-tab-reports" tabindex="0">
                     <ReportMonitor ref="reportMonitor" :folder="logFolder" :interval-minutes="monitorIntervalMinutes" :disabled="closing" />
@@ -2232,6 +2290,7 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 .history-settings-menu .history-settings-clear { margin-top: 4px; border-top: 1px solid #d7e5f5; border-radius: 0; }
 .option-tabs {
 	display: flex;
+	overflow-x: auto;
 	flex-shrink: 0;
 	/* グリッドの上枠1pxとヘッダー下線を、resizer1の1pxに揃える。 */
 	height: calc(var(--option-menu-height) - var(--option-grid-header-height));
@@ -2240,6 +2299,8 @@ function resize(event: PointerEvent, divider: 1 | 2) {
 }
 .option-tabs button {
 	display: inline-flex;
+	flex-shrink: 0;
+	white-space: nowrap;
 	align-items: center;
 	gap: 4px;
 	padding: 0 12px;

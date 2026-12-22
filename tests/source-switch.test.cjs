@@ -19,7 +19,7 @@ class PasteTarget {
 }
 
 // Exercise the actual view setup with IPC/lifecycle boundaries replaced; no WebView or SD access.
-function view(invoke, clock = performance, DateClass = Date, storage, optionPanel = true, clipboardWrite, initializeEdition = async () => {}, reportManagement = false) {
+function view(invoke, clock = performance, DateClass = Date, storage, optionPanel = true, clipboardWrite, initializeEdition = async () => {}, reportManagement = false, reactive = false) {
   const source = readFileSync('src/pages/HomeView.vue', 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
     .replace(/^import .*;\r?$/gm, '');
   let mount, unmount, listener, timer, copied, unlistened = false;
@@ -37,9 +37,10 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
     Date: DateClass,
     crypto: require('node:crypto').webcrypto,
     features: { get value() { const enabled = typeof optionPanel === 'function' ? optionPanel() : optionPanel; return { optionPanel: enabled, mapDetails: enabled, supportReports: enabled, reportManagement: enabled && reportManagement }; } },
-    ref: value => ({ value }),
-    computed: get => ({ get value() { return get(); } }),
-    nextTick: async () => {},
+    ref: reactive ? require('vue').ref : value => ({ value }),
+    computed: reactive ? require('vue').computed : get => ({ get value() { return get(); } }),
+    watch: reactive ? require('vue').watch : () => {},
+    nextTick: reactive ? require('vue').nextTick : async () => {},
     onMounted: fn => { mount = fn; },
     onUnmounted: fn => { unmount = fn; },
     getCurrentWebview: () => ({ onDragDropEvent: async fn => { listener = fn; return () => { unlistened = true; }; } }),
@@ -87,6 +88,7 @@ function view(invoke, clock = performance, DateClass = Date, storage, optionPane
       historyPathRules, historyPathDraft, fixedHistoryPathDraft, historyPathDialog, historyPathError, displayHistoryPath, editHistoryPathRules, cancelHistoryPathRules, saveHistoryPathRules, restoreHistoryPathRules, closing,
       selectOptionTab, refreshOutputFiles, outputFiles, outputDirectory, outputError, outputLoading,
       generalFiles, directoryFilesLoading, directoryFilesError, refreshDirectoryFiles,
+      optionTabs, registeredFolderTabs, registeredFiles, registeredFilesLoading, registeredFilesError, refreshRegisteredFiles, onRefreshKey,
       sdDirectDictionary, sdloadingDictionary, sdAddressRange, requiredSdCapacity, matchedFiles, writeFiles, optionFiles, canSdWrite, allFileCount, initializing, messages, pathError, uncheckedFiles, checkedWriteFiles, onFileCheckChanged,
       onSdWrite, onSdRead, onSplitFiveMFile, onSdFfInitialize, onSdFormat, startSdFormat, formatPlan, formatLabel, formatSimpleTest, formatStep, formatLabelValid, writeStage, canSdRead, popupTitle, statusLabel, closeWriteDialog, copyWriteLog, openDiagnosticLog, failureDetails, writeDialogOpen, writeLog, writing, pendingPlan, progress, percent, currentRun, transientNotice, operationStatus, operationDetail };
   `)(...Object.values(bindings));
@@ -128,6 +130,89 @@ test('card capacity requirement uses the inclusive CSV end address and clears wi
 function panelContents(ui) {
   return ui.messages.value.map(({ text, warning }) => warning ? { text, warning } : text);
 }
+
+function folderTabView(invoke, optionPanel = true) {
+  const settings = JSON.stringify({ version: 1, rules: [
+    { label: 'Apps', folder: 'C:\\app shortcuts', placement: 'tab' },
+    { label: 'Tools', folder: 'C:\\tools', placement: 'tab' },
+    { label: 'Menu', folder: 'C:\\menu', placement: 'menu' },
+  ] });
+  const ui = view(invoke, undefined, undefined, { getItem: () => settings, setItem() {} }, optionPanel,
+    undefined, undefined, false, true);
+  ui.restoreHistoryPathRules();
+  return ui;
+}
+
+const settleFolderTab = () => new Promise(resolve => setImmediate(resolve));
+const folderEntry = filename => ({ filename, metadata: { size: 1, modified_at: 1 } });
+
+test('folder tabs list and open their own files while preserving explorer and SD state', async () => {
+  const calls = [];
+  const ui = folderTabView(async (command, args) => {
+    calls.push([command, args]);
+    if (command === 'list_directory_files') return [folderEntry('app.lnk')];
+    if (command === 'list_file_icons') return { 'app.lnk': 'icon' };
+  });
+  ui.sourceDirectory.value = 'D:\\source';
+  ui.selectedFolder.value = 'D:\\source\\selected';
+  ui.folderNodes.value.set('D:\\source', { expanded: true });
+  const beforeTree = JSON.stringify([...ui.folderNodes.value]);
+  const beforeFiles = JSON.stringify(ui.writeFiles.value);
+  assert.deepEqual(ui.optionTabs.value.slice(-2).map(tab => tab.label), ['Apps', 'Tools']);
+  const tab = ui.registeredFolderTabs.value[0];
+  assert.ok(!/\s/.test(tab.id));
+  await ui.selectOptionTab(tab.id);
+  await settleFolderTab();
+  assert.equal(ui.registeredFiles.value[0].filename, 'app.lnk');
+  assert.equal(ui.registeredFiles.value[0].icon, 'icon');
+  await ui.openGridFile('app.lnk', false, false, true);
+  assert.deepEqual(calls.find(([name]) => name === 'open_grid_file')[1], { directory: 'C:\\app shortcuts', filename: 'app.lnk' });
+  assert.equal(ui.sourceDirectory.value, 'D:\\source');
+  assert.equal(ui.selectedFolder.value, 'D:\\source\\selected');
+  assert.equal(JSON.stringify([...ui.folderNodes.value]), beforeTree);
+  assert.equal(JSON.stringify(ui.writeFiles.value), beforeFiles);
+  await ui.selectOptionTab(tab.id);
+  assert.equal(calls.filter(([name]) => name === 'list_directory_files').length, 2);
+  ui.onRefreshKey({ key: 'F5', preventDefault() {} });
+  await settleFolderTab();
+  assert.equal(calls.filter(([name]) => name === 'list_directory_files').length, 3);
+  assert.equal(ui.selectedFolder.value, 'D:\\source\\selected');
+  assert.equal(JSON.stringify([...ui.folderNodes.value]), beforeTree);
+});
+
+test('folder tab switching discards late results and displays failures without changing source', async () => {
+  let completeFirst;
+  const ui = folderTabView(async (command, args) => {
+    if (command === 'list_directory_files') {
+      if (args.directory === 'C:\\app shortcuts') return new Promise(resolve => { completeFirst = resolve; });
+      throw new Error('unavailable');
+    }
+  });
+  ui.sourceDirectory.value = 'D:\\source';
+  await ui.selectOptionTab(ui.registeredFolderTabs.value[0].id);
+  await ui.selectOptionTab(ui.registeredFolderTabs.value[1].id);
+  await settleFolderTab();
+  completeFirst([folderEntry('old.lnk')]);
+  await settleFolderTab();
+  assert.equal(ui.registeredFiles.value.length, 0);
+  assert.match(ui.registeredFilesError.value, /unavailable/);
+  assert.equal(ui.registeredFilesLoading.value, false);
+  assert.equal(ui.sourceDirectory.value, 'D:\\source');
+  ui.fixedHistoryPathDraft.value = ui.historyPathRules.value.slice(0, 4).map(rule => ({ ...rule }));
+  ui.historyPathDraft.value = [];
+  ui.historyPathDialog.value = { open: true, close() {} };
+  ui.saveHistoryPathRules();
+  await settleFolderTab();
+  assert.equal(ui.activeOptionTab.value, 'files');
+});
+
+test('lite edition never requests registered folder files', async () => {
+  const calls = [];
+  const ui = folderTabView(async command => { calls.push(command); }, false);
+  await ui.selectOptionTab(ui.registeredFolderTabs.value[0].id);
+  await settleFolderTab();
+  assert.deepEqual(calls, []);
+});
 
 function outputMatch(files = ['FILE-BM.001']) {
   return { files, file_metadata: { 'FILE-BM.001': { size: 512, modified_at: 2000 } },
